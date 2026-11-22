@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import signal
 import sys
 
 from .app import run
@@ -27,6 +28,12 @@ def main(argv: list[str] | None = None) -> int:
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("urllib3").setLevel(logging.WARNING)
 
+    # systemd 停止服務時送 SIGTERM：當成 Ctrl+C 處理，讓主迴圈正常收尾（釋放 webcam、關閉瀏覽器畫面）
+    def _on_sigterm(signum, frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, _on_sigterm)
+
     try:
         cfg = load_config(args.config, args.env)
         if args.mode:
@@ -42,6 +49,8 @@ def main(argv: list[str] | None = None) -> int:
     except (FileNotFoundError, ValueError, SetupError) as e:
         logging.error("%s", e)
         return 1
+    except KeyboardInterrupt:  # 啟動過程中（還沒進主迴圈）就被停止
+        return 0
     return 0
 
 

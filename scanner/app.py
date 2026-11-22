@@ -176,6 +176,10 @@ class Overlay:
 
     def __init__(self, renderer: TextRenderer, header: str):
         self.renderer = renderer
+        self.set_header(header)
+
+    def set_header(self, header: str) -> None:
+        """可從其他執行緒呼叫：整個物件一次換掉，主迴圈不會讀到改到一半的內容。"""
         self.header = Banner((header, "請將會員 QR code 對準鏡頭"), DARK)
 
     def draw(self, frame: np.ndarray, status: Status, points: np.ndarray | None) -> None:
@@ -192,8 +196,14 @@ class Overlay:
         paste(frame, self.renderer.render(Banner(tuple(lines), self.COLORS[status.state]), w), top=False)
 
 
-def startup(cfg: AppConfig, api: ApiClient) -> str:
-    """登入並查場地名稱。帳密或場地 id 錯誤時丟例外；連不到主系統時只警告，掃碼時會再試。"""
+def fallback_header(cfg: AppConfig) -> str:
+    """連不到主系統、還查不到場地名稱時，畫面上方暫時顯示的標題。"""
+    return f"{MODE_LABELS[cfg.scanner.mode]} · 場地 #{cfg.scanner.venue_id}"
+
+
+def startup(cfg: AppConfig, api: ApiClient) -> str | None:
+    """登入並查場地名稱，回傳畫面標題。帳密或場地 id 錯誤時丟 SetupError；
+    連不到主系統時回傳 None（掃碼機照樣啟動，之後由 HeaderRefresher 在背景重試）。"""
     mode, venue_id = cfg.scanner.mode, cfg.scanner.venue_id
     try:
         api.login()
@@ -201,26 +211,76 @@ def startup(cfg: AppConfig, api: ApiClient) -> str:
     except ApiError as e:
         if e.code == NETWORK_ERROR:
             log.warning("目前連不到主系統 %s，先繼續執行，掃碼時會再試", cfg.api.base_url)
-            return f"{MODE_LABELS[mode]} · 場地 #{venue_id}"
+            return None
         title, detail = describe(e.code, e.details)
         raise SetupError(f"啟動失敗：{title}（{e.code}）{detail}") from e
     return f"{MODE_LABELS[mode]} · {name}"
 
 
+class HeaderRefresher:
+    """啟動時連不到主系統的話，在背景每隔 interval 秒重查一次場地名稱，查到就更新畫面標題。
+
+    例如板子開機時筆電的 SSH 通道還沒開：標題先顯示「入場 · 場地 #4」，通道開了之後自動變回「入場 · 健身房」。
+    """
+
+    def __init__(self, cfg: AppConfig, api: ApiClient, on_header: Callable[[str], None], interval: float = 10.0):
+        self.cfg = cfg
+        self.api = api
+        self.on_header = on_header
+        self.interval = interval
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def try_once(self) -> bool:
+        """查一次；回傳 True 表示不用再試（成功，或設定錯誤再試也沒用）。"""
+        try:
+            header = startup(self.cfg, self.api)
+        except SetupError as e:
+            log.error("%s", e)
+            return True
+        if header is None:
+            return False
+        log.info("已連上主系統，模式：%s", header)
+        self.on_header(header)
+        return True
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval):
+            if self.try_once():
+                return
+
+
 def run(cfg: AppConfig, stream: bool = False) -> None:
     api = ApiClient(cfg.api.base_url, cfg.api.username, cfg.api.password, cfg.api.timeout_sec)
     header = startup(cfg, api)
-    log.info("模式：%s", header)
+    log.info("模式：%s", header or fallback_header(cfg))
 
     scanner = Scanner(cfg, api)
     scanner.start()
-    overlay = Overlay(TextRenderer(find_font(cfg.display.font)), header)
+    overlay = Overlay(TextRenderer(find_font(cfg.display.font)), header or fallback_header(cfg))
+    refresher = None
+    if header is None:
+        refresher = HeaderRefresher(cfg, api, overlay.set_header)
+        refresher.start()
     decoder = QrDecoder()
 
     server = None
     if stream:
         from .stream import StreamServer
-        server = StreamServer(cfg.display.stream_port, lambda: scanner.status.as_dict())
+        try:
+            server = StreamServer(cfg.display.stream_port, lambda: scanner.status.as_dict())
+        except OSError as e:
+            scanner.stop()
+            raise SetupError(
+                f"瀏覽器畫面的 port {cfg.display.stream_port} 無法使用（{e.strerror}）："
+                "可能已經有另一個掃碼機在執行（例如開機自動啟動的 systemd 服務），請先停掉它"
+            ) from e
         server.start()
 
     decode_worker = DecodeWorker(decoder, scanner.feed)
@@ -256,6 +316,8 @@ def run(cfg: AppConfig, stream: bool = False) -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        if refresher:
+            refresher.stop()
         decode_worker.stop()
         scanner.stop()
         cap.release()

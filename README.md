@@ -103,6 +103,28 @@ ssh -t root@100.97.70.7 "cd /root/sports-center-scanner && .venv/bin/python -m s
 
 畫面用筆電瀏覽器開 `http://100.97.70.7:8080/`。
 
+#### 開機自動啟動（systemd）
+
+[deploy/sports-center-scanner.service](deploy/sports-center-scanner.service) 讓板子開機就自動執行掃碼機（`--no-window --stream`），
+程式當掉或設定錯誤結束時 5 秒後自動重試。安裝一次即可：
+
+```bash
+cd /root/sports-center-scanner
+cp deploy/sports-center-scanner.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now sports-center-scanner
+```
+
+- 模式、場地在 `config.toml`，帳密在 `.env`（course 模式就把教練帳密放進 `.env`）。改完執行 `systemctl restart sports-center-scanner`。
+- 看 log（含每次掃碼結果）：`journalctl -u sports-center-scanner -f`
+- 要手動執行掃碼機（例如臨時用 `--mode` 切換）前，先 `systemctl stop sports-center-scanner`，否則 webcam 和 8080 port 會被占用；
+  用完再 `systemctl start sports-center-scanner`。
+- 取消開機自動啟動：`systemctl disable --now sports-center-scanner`
+
+服務只負責掃碼機本身。板子要連到主系統，筆電這邊的 SSH 反向通道仍要另外開著；
+通道還沒開時掃碼機照樣會啟動，掃碼時顯示「無法連線到主系統」，通道開了之後下一次掃碼就會正常。
+這段期間畫面標題先顯示「入場 · 場地 #4」這類暫時名稱，掃碼機每 10 秒在背景重試，連上後自動換回場地名稱。
+
 ### 其他 Linux（Debian／Ubuntu 系）
 
 系統套件：
