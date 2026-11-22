@@ -1,0 +1,39 @@
+# 掃碼機設定範本。複製成 config.toml 後再修改（config.toml 不提交）。
+
+[api]
+# 主系統後端網址（不含 /api/v1）
+base_url = "http://localhost:8000"
+# 每次 HTTP 請求的逾時秒數
+timeout_sec = 5
+
+[scanner]
+# 模式：entry（入場）、exit（出場）、checkin（預約點交）、course（課程點名）
+mode = "entry"
+# 這台機器所在的場地 id；course 模式填教室 id（教室也是場地）。
+# 入場制場地的 id 可用 GET /api/v1/venues/occupancy 查詢（免登入）。
+venue_id = 4
+# 同一個會員編號在幾秒內重複掃到只處理一次
+dedupe_sec = 5
+# 會員編號格式（正規表示式），不符合的 QR code 直接忽略，不送後端
+member_no_pattern = "^M\\d{6}$"
+
+[camera]
+# 0、1…：webcam 編號；"auto"：Linux 上自動找第一台 USB webcam（Kneo Pi 建議用這個）
+# 也可填 /dev/v4l/by-id/... 路徑、影片檔或 rtsp:// 網址
+source = 0
+width = 1280
+height = 720
+# 每幾張影格解碼一次（板子較慢時可調成 2 或 3）
+decode_every_n_frames = 1
+# 攝影機讀取失敗後，隔幾秒重新開啟
+reconnect_delay_sec = 3.0
+
+[display]
+# 是否開 OpenCV 視窗（板子沒接螢幕時設 false，或執行時加 --no-window）
+window = true
+# 掃碼結果在畫面上停留幾秒
+result_sec = 4
+# 中文字型檔路徑；留空會自動尋找（Windows 微軟正黑體、Linux Noto CJK）
+font = ""
+# --stream 瀏覽器頁面使用的 port
+stream_port = 8080

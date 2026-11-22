@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.pyc
+venv/
+.venv/
+
+# 帳號密碼等個人設定，不要提交
+.env
+# 其他帳密檔（例如 course 模式用的 .env.coach），範本 .env.example 要提交
+.env.*
+!.env.example
+
+# 每台機器自己的設定（範本是 config.example.toml）
+config.toml
+
+# 測試用產生的 QR 圖
+qr_*.png
+.pytest_cache/
