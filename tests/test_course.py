@@ -140,3 +140,101 @@ def test_location_checks_classroom(api, fake):
     assert fake.calls[-1][2]["params"] == {"usage_mode": "course"}
     with pytest.raises(SetupError):
         location_name("course", api, 1)
+
+
+# ---- 多位教練 ----
+
+class Routed:
+    """依帳號回不同內容的假 session：每個教練帳號各自的場次。"""
+
+    def __init__(self, per_user, rosters, roll_ok=ROLL_OK):
+        self.per_user = per_user          # {username: response for /coach/sessions}
+        self.rosters = rosters            # {session_id: response}
+        self.roll_ok = roll_ok
+        self.user = None
+        self.calls = []
+
+    def request(self, method, url, **kw):
+        path = url.split("/api/v1", 1)[1]
+        self.calls.append((self.user, method, path, kw))
+        if path == "/auth/staff/login":
+            self.user = kw["json"]["username"]
+            from conftest import LOGIN_OK
+            return LOGIN_OK
+        if path == "/coach/sessions":
+            item = self.per_user[self.user]
+            if isinstance(item, Exception):
+                raise item
+            return item
+        if path.endswith("/roster"):
+            return self.rosters[int(path.split("/")[2])]
+        if path.endswith("/roll-call"):
+            return self.roll_ok
+        raise AssertionError(path)
+
+
+def clients(routed, *names):
+    """每位教練各自一個 ApiClient；共用 Routed 但切換目前使用者。"""
+    from scanner.api import ApiClient
+
+    class PerUser:
+        def __init__(self, name):
+            self.name = name
+
+        def request(self, method, url, **kw):
+            routed.user = self.name
+            return routed.request(method, url, **kw)
+
+    return [ApiClient("http://test", n, "pw", session=PerUser(n)) for n in names]
+
+
+def test_second_coach_session_is_found():
+    routed = Routed(
+        per_user={"coach_a": make_response(200, [sess(7, 9, "19:00", "20:00")]),    # A 在別間教室
+                  "coach_b": make_response(200, [sess(8, 6, "19:00", "20:00", name="皮拉提斯")])},
+        rosters={8: roster(8, [member(41)])},
+    )
+    r = course(clients(routed, "coach_a", "coach_b"), 6, "M000001", now=at("19:05"))
+    assert r.ok
+    roll = [c for c in routed.calls if c[2].endswith("/roll-call")]
+    assert len(roll) == 1 and roll[0][0] == "coach_b"            # 用授課教練的帳號點名
+    assert roll[0][3]["json"] == {"marks": [{"enrollment_id": 41, "result": "attended"}]}
+
+
+def test_back_to_back_sessions_pick_the_one_with_member():
+    # 18:40：A 的 18:00–19:00 還沒結束，B 的 19:00 場已開放點名；會員報名的是 B 的課
+    routed = Routed(
+        per_user={"coach_a": make_response(200, [sess(7, 6, "18:00", "19:00")]),
+                  "coach_b": make_response(200, [sess(8, 6, "19:00", "20:00")])},
+        rosters={7: roster(7, [member(30, "M000002")], "18:00", "19:00"), 8: roster(8, [member(41)])},
+    )
+    r = course(clients(routed, "coach_a", "coach_b"), 6, "M000001", now=at("18:40"))
+    assert r.ok and r.detail == "瑜伽入門 19:00–20:00"
+    assert [c[0] for c in routed.calls if c[2].endswith("/roll-call")] == ["coach_b"]
+
+
+def test_one_bad_coach_account_does_not_block_others():
+    routed = Routed(
+        per_user={"coach_a": ApiError("INVALID_CREDENTIALS", 401),
+                  "coach_b": make_response(200, [sess(8, 6, "19:00", "20:00")])},
+        rosters={8: roster(8, [member(41)])},
+    )
+    assert course(clients(routed, "coach_a", "coach_b"), 6, "M000001", now=at("19:05")).ok
+
+
+def test_all_coach_accounts_bad_shows_account_error():
+    routed = Routed(per_user={"coach_a": ApiError("FORBIDDEN", 403)}, rosters={})
+    with pytest.raises(ApiError) as e:
+        course(clients(routed, "coach_a"), 6, "M000001", now=at("19:05"))
+    assert e.value.code == "FORBIDDEN"
+
+
+def test_next_session_across_coaches():
+    routed = Routed(
+        per_user={"coach_a": make_response(200, [sess(7, 6, "21:00", "22:00", name="晚間瑜伽")]),
+                  "coach_b": make_response(200, [sess(8, 6, "19:00", "20:00", name="皮拉提斯")])},
+        rosters={},
+    )
+    with pytest.raises(ApiError) as e:
+        course(clients(routed, "coach_a", "coach_b"), 6, "M000001", now=at("17:00"))
+    assert e.value.details == {"next": "下一場 19:00 皮拉提斯"}

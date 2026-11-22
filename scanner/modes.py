@@ -5,14 +5,18 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-
-TAIPEI = timezone(timedelta(hours=8))  # 主系統以台北時間為準（台灣沒有日光節約時間）
-from typing import Callable
+from typing import Callable, Sequence
 
 from .api import ApiClient, ApiError
 from .messages import describe
 
 log = logging.getLogger(__name__)
+
+TAIPEI = timezone(timedelta(hours=8))  # 主系統以台北時間為準（台灣沒有日光節約時間）
+
+
+def _as_list(apis: ApiClient | Sequence[ApiClient]) -> list[ApiClient]:
+    return [apis] if isinstance(apis, ApiClient) else list(apis)
 
 
 @dataclass
@@ -97,45 +101,78 @@ def checkin(api: ApiClient, venue_id: int, member_no: str) -> ScanResult:
 ROLL_CALL_OPEN_BEFORE = timedelta(minutes=30)
 
 
-def _current_session(sessions: list[dict], classroom_id: int, now: datetime) -> tuple[dict | None, dict | None]:
-    """回傳 (現在可點名的場次, 今天這間教室的下一場)。"""
+def _today_sessions(sessions: list[dict], classroom_id: int, now: datetime) -> tuple[list[dict], list[dict]]:
+    """回傳 (現在可點名的場次, 今天這間教室還沒開始的場次)。
+
+    「可點名」是開始前 30 分鐘到結束為止，所以前後兩堂課交接時可能同時有兩場。
+    """
     today = [s for s in sessions
              if s["classroom_id"] == classroom_id and datetime.fromisoformat(s["start_at"]).date() == now.date()]
-    today.sort(key=lambda s: s["start_at"])
-    current = next((s for s in today
-                    if datetime.fromisoformat(s["start_at"]) - ROLL_CALL_OPEN_BEFORE <= now
-                    <= datetime.fromisoformat(s["end_at"])), None)
-    upcoming = next((s for s in today if datetime.fromisoformat(s["start_at"]) > now), None)
+    current = [s for s in today
+               if datetime.fromisoformat(s["start_at"]) - ROLL_CALL_OPEN_BEFORE <= now
+               <= datetime.fromisoformat(s["end_at"])]
+    upcoming = [s for s in today if datetime.fromisoformat(s["start_at"]) > now]
     return current, upcoming
 
 
-def course(api: ApiClient, classroom_id: int, member_no: str, now: datetime | None = None) -> ScanResult:
-    """課程點名：找這間教室現在的場次，用名單找到會員的報名，標成出席。
+# 教練帳號本身有問題（帳密錯、停用、沒權限）：跳過這位教練，改試下一位
+_ACCOUNT_ERRORS = {"INVALID_CREDENTIALS", "UNAUTHENTICATED", "FORBIDDEN"}
 
+
+def course(apis: ApiClient | Sequence[ApiClient], classroom_id: int, member_no: str,
+           now: datetime | None = None) -> ScanResult:
+    """課程點名：在所有教練帳號中找這間教室現在的場次，用名單找到會員的報名，標成出席。
+
+    主系統只讓教練看到自己授課的場次，所以一間教室有多位教練時，板子要存每位教練的帳號，
+    逐一查詢；會員在哪一場的名單上，就用那位教練的帳號點名。
     絕對不送 absent（缺席會自動記違規）：送出的 result 寫死為 "attended"。
     """
-    now = now or datetime.now(TAIPEI)
-    sessions = api.get("/coach/sessions")
-    current, upcoming = _current_session(sessions, classroom_id, now.astimezone(TAIPEI))
-    if current is None:
+    apis = _as_list(apis)
+    now = (now or datetime.now(TAIPEI)).astimezone(TAIPEI)
+
+    current: list[tuple[ApiClient, dict]] = []
+    upcoming: list[dict] = []
+    account_errors: list[ApiError] = []
+    for api in apis:
+        try:
+            sessions = api.get("/coach/sessions")
+        except ApiError as e:
+            if e.code not in _ACCOUNT_ERRORS:
+                raise
+            log.warning("教練帳號 %s 無法查詢場次：%s", api.username, e.code)
+            account_errors.append(e)
+            continue
+        cur, up = _today_sessions(sessions, classroom_id, now)
+        current.extend((api, s) for s in cur)
+        upcoming.extend(up)
+
+    if not current:
+        if account_errors and len(account_errors) == len(apis):
+            raise account_errors[0]  # 每個帳號都有問題：顯示帳號錯誤，而不是「沒有場次」
         err = ApiError("NO_CURRENT_SESSION")
         if upcoming:
-            err.details = {"next": f"下一場 {_hhmm(upcoming['start_at'])} {upcoming['course_name']}"}
+            nxt = min(upcoming, key=lambda s: s["start_at"])
+            err.details = {"next": f"下一場 {_hhmm(nxt['start_at'])} {nxt['course_name']}"}
         raise err
 
-    roster = api.get(f"/sessions/{current['id']}/roster")
-    row = next((m for m in roster["members"] if m["member_no"] == member_no), None)
-    where = f"{roster['course_name']} {_hhmm(roster['start_at'])}–{_hhmm(roster['end_at'])}"
-    if row is None:
-        err = ApiError("NOT_ON_ROSTER")
-        err.details = {"session": where}
-        raise err
-    if row["status"] == "attended":
-        return ScanResult(True, f"{row['name']} 已點過名", where, member_no)
+    current.sort(key=lambda pair: pair[1]["start_at"])
+    first_where = ""
+    for api, session in current:
+        roster = api.get(f"/sessions/{session['id']}/roster")
+        where = f"{roster['course_name']} {_hhmm(roster['start_at'])}–{_hhmm(roster['end_at'])}"
+        first_where = first_where or where
+        row = next((m for m in roster["members"] if m["member_no"] == member_no), None)
+        if row is None:
+            continue
+        if row["status"] == "attended":
+            return ScanResult(True, f"{row['name']} 已點過名", where, member_no)
+        api.post(f"/sessions/{session['id']}/roll-call",
+                 json={"marks": [{"enrollment_id": row["enrollment_id"], "result": "attended"}]})
+        return ScanResult(True, f"{row['name']} 點名完成", where, member_no)
 
-    api.post(f"/sessions/{current['id']}/roll-call",
-             json={"marks": [{"enrollment_id": row["enrollment_id"], "result": "attended"}]})
-    return ScanResult(True, f"{row['name']} 點名完成", where, member_no)
+    err = ApiError("NOT_ON_ROSTER")
+    err.details = {"session": first_where}
+    raise err
 
 
 HANDLERS: dict[str, Handler] = {
@@ -166,10 +203,17 @@ def location_name(mode: str, api: ApiClient, venue_id: int) -> str:
     raise SetupError(f"venue_id={venue_id} 不是{label}，或場地目前未開放（可用 GET /api/v1/venues 查詢）")
 
 
-def process(mode: str, api: ApiClient, venue_id: int, member_no: str) -> ScanResult:
-    """執行一次掃碼，任何錯誤都轉成要顯示的 ScanResult（不往外丟例外）。"""
+def process(mode: str, apis: ApiClient | Sequence[ApiClient], venue_id: int, member_no: str) -> ScanResult:
+    """執行一次掃碼，任何錯誤都轉成要顯示的 ScanResult（不往外丟例外）。
+
+    apis：這台機器的帳號。course 模式會用到全部教練帳號，其他模式只用第一個。
+    """
+    apis = _as_list(apis)
     try:
-        result = HANDLERS[mode](api, venue_id, member_no)
+        if mode == "course":
+            result = course(apis, venue_id, member_no)
+        else:
+            result = HANDLERS[mode](apis[0], venue_id, member_no)
     except ApiError as e:
         title, detail = describe(e.code, e.details)
         result = ScanResult(False, title, detail, member_no, e.code)

@@ -34,24 +34,29 @@ def main(argv: list[str] | None = None) -> int:
 
     signal.signal(signal.SIGTERM, _on_sigterm)
 
+    first = True
     try:
-        cfg = load_config(args.config, args.env)
-        if args.mode:
-            cfg.scanner.mode = args.mode
-        if args.venue is not None:
-            cfg.scanner.venue_id = args.venue
-        validate(cfg)
-        if args.camera is not None:
-            cfg.camera.source = args.camera
-        if args.no_window:
-            cfg.display.window = False
-        run(cfg, stream=args.stream)
+        while True:
+            cfg = load_config(args.config, args.env)
+            # --mode／--venue 只在第一次啟動時套用；管理頁面改完設定重新啟動後以設定檔為準
+            if first and args.mode:
+                cfg.scanner.mode = args.mode
+            if first and args.venue is not None:
+                cfg.scanner.venue_id = args.venue
+            validate(cfg)
+            if args.camera is not None:
+                cfg.camera.source = args.camera
+            if args.no_window:
+                cfg.display.window = False
+            first = False
+            if not run(cfg, stream=args.stream, config_path=args.config, env_path=args.env):
+                return 0
+            logging.info("重新載入設定")
     except (FileNotFoundError, ValueError, SetupError) as e:
-        logging.error("%s", e)
+        logging.error("啟動失敗：%s", e)
         return 1
     except KeyboardInterrupt:  # 啟動過程中（還沒進主迴圈）就被停止
         return 0
-    return 0
 
 
 if __name__ == "__main__":

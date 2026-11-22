@@ -1,0 +1,26 @@
+# 掃碼機總頁面設定範本。複製成 manager.toml 後修改（manager.toml 含管理密鑰，不提交）。
+# 執行：python -m manager，然後用瀏覽器開 http://localhost:8090/
+
+[manager]
+# 127.0.0.1：只有這台電腦能開。要給其他人用，可以用 Tailscale 分享（見 README），不建議改成 0.0.0.0
+host = "127.0.0.1"
+port = 8090
+# 簽登入 cookie 用的密鑰；留空每次啟動隨機產生（總頁面重啟後大家要重新登入）
+secret_key = ""
+# 登入後多久要重新登入（小時）
+session_hours = 8
+# 呼叫板子的逾時秒數
+board_timeout_sec = 3
+
+[main_system]
+# 主系統後端網址（登入驗證、查場地清單用）
+base_url = "http://localhost:8000"
+
+# 每台掃碼機一個 [[boards]]：
+#   url   = 板子的網址（Tailscale IP + 掃碼機的 stream_port）
+#   token = 板子 .env 裡的 SCANNER_AGENT_TOKEN（兩邊要一樣）
+#   name  = 板子沒回應時顯示的名稱（有回應時以板子自己設定的名稱為準）
+[[boards]]
+url = "http://100.97.70.7:8080"
+token = ""
+name = "kneo-pi-1"

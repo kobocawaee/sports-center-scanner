@@ -12,13 +12,16 @@ from typing import Callable
 import cv2
 import numpy as np
 
+from .agent import Agent, Runtime
 from .api import NETWORK_ERROR, ApiClient, ApiError
 from .camera import open_camera
 from .config import AppConfig
 from .decoder import Deduper, MemberNoFilter, QrDecoder
 from .display import BLUE, DARK, GREEN, ORANGE, RED, Banner, TextRenderer, draw_qr_box, find_font, paste
+from .feedback import Feedback, NoFeedback, make_feedback
 from .messages import describe
 from .modes import MODE_LABELS, ScanResult, SetupError, location_name, process
+from .scanlog import ScanLog
 
 log = logging.getLogger(__name__)
 
@@ -43,12 +46,16 @@ class Scanner:
     交給背景執行緒送 API，結果存在 status，result_sec 秒後回到待機。
     """
 
-    def __init__(self, cfg: AppConfig, api: ApiClient, clock: Callable[[], float] = time.monotonic,
-                 process_fn=process):
+    def __init__(self, cfg: AppConfig, apis: list[ApiClient] | None, clock: Callable[[], float] = time.monotonic,
+                 process_fn=process, scanlog: ScanLog | None = None, feedback: Feedback | None = None,
+                 runtime: Runtime | None = None):
         self.cfg = cfg
-        self.api = api
+        self.apis = apis
         self._clock = clock
         self._process = process_fn
+        self._scanlog = scanlog
+        self._feedback = feedback or NoFeedback()
+        self._runtime = runtime or Runtime()
         self._filter = MemberNoFilter(cfg.scanner.member_no_pattern)
         self._dedupe = Deduper(cfg.scanner.dedupe_sec, clock)
         self._queue: queue.Queue[str] = queue.Queue(maxsize=8)
@@ -98,10 +105,17 @@ class Scanner:
                 member_no = self._queue.get(timeout=0.2)
             except queue.Empty:
                 continue
-            result: ScanResult = self._process(self.cfg.scanner.mode, self.api, self.cfg.scanner.venue_id,
+            result: ScanResult = self._process(self.cfg.scanner.mode, self.apis, self.cfg.scanner.venue_id,
                                                member_no)
             state = ("warn" if result.warn else "ok") if result.ok else "fail"
             self._set(Status(state, result.title, result.detail, member_no), self.cfg.display.result_sec)
+            self._feedback.notify(state, result)
+            if self._scanlog:
+                venue_name = self._runtime.venue_name or f"場地 #{self.cfg.scanner.venue_id}"
+                try:
+                    self._scanlog.add(result, self.cfg.scanner.mode, self.cfg.scanner.venue_id, venue_name)
+                except Exception:  # 紀錄寫不進去（例如磁碟滿）不能影響掃碼
+                    log.exception("寫入掃碼紀錄失敗")
 
     def _set(self, status: Status, seconds: float) -> None:
         with self._lock:
@@ -196,37 +210,63 @@ class Overlay:
         paste(frame, self.renderer.render(Banner(tuple(lines), self.COLORS[status.state]), w), top=False)
 
 
+def make_header(cfg: AppConfig, venue_name: str | None) -> str:
+    """畫面上方的標題；還查不到場地名稱時（連不到主系統）暫時顯示場地 id。"""
+    return f"{MODE_LABELS[cfg.scanner.mode]} · {venue_name or f'場地 #{cfg.scanner.venue_id}'}"
+
+
 def fallback_header(cfg: AppConfig) -> str:
-    """連不到主系統、還查不到場地名稱時，畫面上方暫時顯示的標題。"""
-    return f"{MODE_LABELS[cfg.scanner.mode]} · 場地 #{cfg.scanner.venue_id}"
+    return make_header(cfg, None)
 
 
-def startup(cfg: AppConfig, api: ApiClient) -> str | None:
-    """登入並查場地名稱，回傳畫面標題。帳密或場地 id 錯誤時丟 SetupError；
-    連不到主系統時回傳 None（掃碼機照樣啟動，之後由 HeaderRefresher 在背景重試）。"""
+def make_clients(cfg: AppConfig) -> list[ApiClient]:
+    return [ApiClient(cfg.api.base_url, a.username, a.password, cfg.api.timeout_sec) for a in cfg.api.accounts]
+
+
+# 各模式需要的主系統權限（登入回應的 permissions）
+REQUIRED_PERMISSION = {"entry": "entry_scan", "exit": "entry_scan", "checkin": "venue_checkin",
+                       "course": "take_attendance"}
+
+
+def startup(cfg: AppConfig, apis: ApiClient | list[ApiClient]) -> str | None:
+    """登入所有帳號、確認權限並查場地名稱，回傳場地名稱。
+
+    帳密錯誤、權限不足或場地 id 不符合模式時丟 SetupError；
+    連不到主系統時回傳 None（掃碼機照樣啟動，之後由 HeaderRefresher 在背景重試）。
+    """
+    apis = [apis] if isinstance(apis, ApiClient) else apis
     mode, venue_id = cfg.scanner.mode, cfg.scanner.venue_id
+    permission = REQUIRED_PERMISSION[mode]
+    current = apis[0]
     try:
-        api.login()
-        name = location_name(mode, api, venue_id)
+        for api in apis:
+            current = api
+            me = api.login()
+            if permission not in (me or {}).get("permissions", []):
+                raise SetupError(f"帳號 {api.username} 沒有{MODE_LABELS[mode]}的權限（需要 {permission}）")
+        current = apis[0]
+        return location_name(mode, apis[0], venue_id)
     except ApiError as e:
         if e.code == NETWORK_ERROR:
             log.warning("目前連不到主系統 %s，先繼續執行，掃碼時會再試", cfg.api.base_url)
             return None
         title, detail = describe(e.code, e.details)
-        raise SetupError(f"啟動失敗：{title}（{e.code}）{detail}") from e
-    return f"{MODE_LABELS[mode]} · {name}"
+        if e.code == "INVALID_CREDENTIALS":
+            title = "帳號或密碼錯誤"   # 這裡是設定問題，不是現場掃碼，不用「掃碼機…」的說法
+        raise SetupError(f"帳號 {current.username}：{title}（{e.code}）{detail}") from e
 
 
 class HeaderRefresher:
     """啟動時連不到主系統的話，在背景每隔 interval 秒重查一次場地名稱，查到就更新畫面標題。
 
-    例如板子開機時筆電的 SSH 通道還沒開：標題先顯示「入場 · 場地 #4」，通道開了之後自動變回「入場 · 健身房」。
+    例如板子開機時主系統還沒啟動：標題先顯示「入場 · 場地 #4」，連上之後自動變回「入場 · 健身房」。
     """
 
-    def __init__(self, cfg: AppConfig, api: ApiClient, on_header: Callable[[str], None], interval: float = 10.0):
+    def __init__(self, cfg: AppConfig, apis: ApiClient | list[ApiClient], on_venue_name: Callable[[str], None],
+                 interval: float = 10.0):
         self.cfg = cfg
-        self.api = api
-        self.on_header = on_header
+        self.apis = apis
+        self.on_venue_name = on_venue_name
         self.interval = interval
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -240,14 +280,14 @@ class HeaderRefresher:
     def try_once(self) -> bool:
         """查一次；回傳 True 表示不用再試（成功，或設定錯誤再試也沒用）。"""
         try:
-            header = startup(self.cfg, self.api)
+            venue_name = startup(self.cfg, self.apis)
         except SetupError as e:
             log.error("%s", e)
             return True
-        if header is None:
+        if venue_name is None:
             return False
-        log.info("已連上主系統，模式：%s", header)
-        self.on_header(header)
+        log.info("已連上主系統，模式：%s", make_header(self.cfg, venue_name))
+        self.on_venue_name(venue_name)
         return True
 
     def _run(self) -> None:
@@ -256,25 +296,35 @@ class HeaderRefresher:
                 return
 
 
-def run(cfg: AppConfig, stream: bool = False) -> None:
-    api = ApiClient(cfg.api.base_url, cfg.api.username, cfg.api.password, cfg.api.timeout_sec)
-    header = startup(cfg, api)
-    log.info("模式：%s", header or fallback_header(cfg))
+def run(cfg: AppConfig, stream: bool = False, config_path: str = "config.toml", env_path: str = ".env") -> bool:
+    """執行掃碼機。回傳 True 表示要重新啟動（管理頁面改了設定），由 __main__ 重新載入設定再執行。"""
+    apis = make_clients(cfg)
+    runtime = Runtime()
+    runtime.venue_name = startup(cfg, apis)
+    log.info("模式：%s", make_header(cfg, runtime.venue_name))
 
-    scanner = Scanner(cfg, api)
+    scanlog = ScanLog(cfg.agent.scan_log_path, cfg.agent.scan_log_keep_days)
+    scanner = Scanner(cfg, apis, scanlog=scanlog, feedback=make_feedback(cfg.feedback), runtime=runtime)
     scanner.start()
-    overlay = Overlay(TextRenderer(find_font(cfg.display.font)), header or fallback_header(cfg))
+    overlay = Overlay(TextRenderer(find_font(cfg.display.font)), make_header(cfg, runtime.venue_name))
     refresher = None
-    if header is None:
-        refresher = HeaderRefresher(cfg, api, overlay.set_header)
+    if runtime.venue_name is None:
+        def on_venue_name(name: str) -> None:
+            runtime.venue_name = name
+            overlay.set_header(make_header(cfg, name))
+
+        refresher = HeaderRefresher(cfg, apis, on_venue_name)
         refresher.start()
     decoder = QrDecoder()
 
     server = None
     if stream:
         from .stream import StreamServer
+        agent = Agent(cfg, config_path, env_path, runtime, scanlog, make_clients, startup)
+        if not cfg.agent.token:
+            log.info("沒有設定 SCANNER_AGENT_TOKEN：總頁面無法管理這台掃碼機")
         try:
-            server = StreamServer(cfg.display.stream_port, lambda: scanner.status.as_dict())
+            server = StreamServer(cfg.display.stream_port, lambda: scanner.status.as_dict(), agent=agent)
         except OSError as e:
             scanner.stop()
             raise SetupError(
@@ -290,12 +340,14 @@ def run(cfg: AppConfig, stream: bool = False) -> None:
     frame_idx = 0
     log.info("開始掃碼（%s）", "按 q 或 Esc 結束" if cfg.display.window else "按 Ctrl+C 結束")
     try:
-        while True:
+        while not runtime.restart.is_set():
             ok, frame = cap.read()
-            if not ok or frame is None:
+            runtime.camera_ok = bool(ok and frame is not None)
+            if not runtime.camera_ok:
                 log.warning("讀取攝影機失敗，%.1f 秒後重新開啟", cfg.camera.reconnect_delay_sec)
                 cap.release()
-                time.sleep(cfg.camera.reconnect_delay_sec)
+                if runtime.restart.wait(cfg.camera.reconnect_delay_sec):
+                    break
                 cap = open_camera(cfg.camera)
                 continue
 
@@ -323,6 +375,8 @@ def run(cfg: AppConfig, stream: bool = False) -> None:
         cap.release()
         if server:
             server.stop()
+        scanlog.close()
         if cfg.display.window:
             cv2.destroyAllWindows()
-        log.info("掃碼機已結束")
+        log.info("掃碼機%s", "重新啟動中" if runtime.restart.is_set() else "已結束")
+    return runtime.restart.is_set()

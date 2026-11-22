@@ -34,7 +34,11 @@ course 模式掃到會員後：
 3. 送出點名，只標這位會員、只標 `attended`。**程式裡沒有任何送出 `absent` 的路徑**（缺席會自動記違規）。
    已經是出席就不再送出，顯示「已點過名」；先前被教練標成缺席的會員掃碼後會改成出席，後端會自動撤銷那筆違規。
 
-這台機器只能看到 `.env` 裡那位教練授課的場次，所以教室的掃碼機要用該堂課教練的帳號。
+主系統只讓教練看到**自己授課**的場次，所以一間教室有多位教練上課時，掃碼機要存每位教練的帳號
+（`.env` 的 `SCANNER_USERNAME`／`_2`／`_3`…，或從總頁面新增）。掃碼時會查所有教練帳號，
+會員在哪一場的名單上，就用那位教練的帳號點名；前後兩堂課交接時（後一堂已開放點名、前一堂還沒結束）也會找對場次。
+某位教練的帳號有問題（密碼錯、停用）只會略過他，不影響其他教練的課。
+
 判斷「現在」用的是機器本身的時鐘（換算成台北時間），板子上要確認時間正確（NTP 校時）。
 
 入口和出口可以各放一台機器（各自的 `config.toml` 分別設 `entry`、`exit`，填同一個場地 id），
@@ -69,8 +73,8 @@ python3 -m venv --system-site-packages .venv
 tar --exclude=.venv --exclude=.git --exclude=__pycache__ --exclude=.pytest_cache -cf - . | ssh root@100.97.70.7 "mkdir -p /root/sports-center-scanner && tar -xf - -C /root/sports-center-scanner"
 ```
 
-板子上的 `config.toml` 要把 `camera.source` 改成 `"auto"`（webcam 是 `/dev/video8`，前面的 video0–7 是板子自己的影像輸出）、
-`display.window` 改成 `false`。
+板子上的 `config.toml` 要把 `camera.source` 改成 `"auto"`、`display.window` 改成 `false`。
+webcam 的裝置編號重開機後會變（實測出現過 `/dev/video8` 和 `/dev/video0`），`auto` 會略過板子自己的影像輸出節點（`vpl_voc`）找到 USB webcam。
 
 **時鐘**：這塊板子沒有 RTC，開機後要靠 NTP（systemd-timesyncd）校時。
 course 模式用本機時鐘判斷「現在」的場次，時間不對會找不到場次，所以要先確認 `timedatectl` 顯示 `System clock synchronized: yes`。
@@ -83,19 +87,28 @@ systemctl restart systemd-timesyncd
 timedatectl timesync-status   # Server 應該是 216.239.35.x（time.google.com）
 ```
 
-#### 連到主系統：SSH 反向通道
+#### 連到主系統：tailscale serve
 
 主系統的 `docker-compose.yml` 把 API 綁在筆電的 `127.0.0.1:8000`，板子直接連不到。
-開發測試時在**筆電**開一個 SSH 反向通道（不需要改 sports-center，也不需要開 Windows 防火牆）：
+筆電和板子都在同一個 Tailscale 網路，所以在**筆電**執行一次（不需要改 sports-center，也不需要開 Windows 防火牆）：
 
 ```powershell
-ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -R 8000:127.0.0.1:8000 root@100.97.70.7
+tailscale serve --bg --tcp 8001 tcp://127.0.0.1:8000
 ```
 
-通道開著的期間，板子上的 `http://localhost:8000` 就是筆電的主系統，所以 `api.base_url` 維持 `http://localhost:8000`。
-這個視窗關掉，掃碼機就會顯示「無法連線到主系統」。筆電和板子透過 Tailscale 連線（`100.x.x.x` 位址）。
+意思是把筆電的主系統開放給 Tailscale 網路裡的裝置，從 8001 port 連進來；設定會保留，筆電重開機後也不用再執行。
+只有你 Tailscale 網路裡的裝置連得到。板子的 `config.toml` 填筆電的 Tailscale IP：
 
-在板子上執行（從筆電另開一個視窗）：
+```toml
+[api]
+base_url = "http://100.70.23.111:8001"
+```
+
+- 查看：`tailscale serve status`；取消：`tailscale serve --tcp=8001 off`
+- 不論幾台板子都連同一個網址，不需要每台各開通道。
+- 舊做法（SSH 反向通道，要一直開著視窗）：`ssh -N -R 8000:127.0.0.1:8000 root@100.97.70.7`，板子的 `base_url` 填 `http://localhost:8000`。
+
+手動在板子上執行掃碼機（要先停掉開機自動啟動的服務，見下一節）：
 
 ```powershell
 ssh -t root@100.97.70.7 "cd /root/sports-center-scanner && .venv/bin/python -m scanner --stream"
@@ -115,15 +128,17 @@ systemctl daemon-reload
 systemctl enable --now sports-center-scanner
 ```
 
-- 模式、場地在 `config.toml`，帳密在 `.env`（course 模式就把教練帳密放進 `.env`）。改完執行 `systemctl restart sports-center-scanner`。
+- 模式、場地、帳密建議從[總頁面](#總頁面管理所有掃碼機)修改，存檔後掃碼機會自動重新啟動套用。
+  也可以直接改板子上的 `config.toml`／`.env`，改完執行 `systemctl restart sports-center-scanner`。
 - 看 log（含每次掃碼結果）：`journalctl -u sports-center-scanner -f`
 - 要手動執行掃碼機（例如臨時用 `--mode` 切換）前，先 `systemctl stop sports-center-scanner`，否則 webcam 和 8080 port 會被占用；
   用完再 `systemctl start sports-center-scanner`。
 - 取消開機自動啟動：`systemctl disable --now sports-center-scanner`
 
-服務只負責掃碼機本身。板子要連到主系統，筆電這邊的 SSH 反向通道仍要另外開著；
-通道還沒開時掃碼機照樣會啟動，掃碼時顯示「無法連線到主系統」，通道開了之後下一次掃碼就會正常。
+主系統還沒啟動（或筆電還沒開機）時掃碼機照樣會啟動，掃碼時顯示「無法連線到主系統」，主系統起來之後下一次掃碼就會正常。
 這段期間畫面標題先顯示「入場 · 場地 #4」這類暫時名稱，掃碼機每 10 秒在背景重試，連上後自動換回場地名稱。
+
+所以日常使用只需要：**筆電啟動主系統（`docker compose up -d`）→ 板子插電**。
 
 ### 其他 Linux（Debian／Ubuntu 系）
 
@@ -158,8 +173,13 @@ copy .env.example .env
 
 - `config.toml`（不提交）：API 網址、這台機器所在的場地／教室 id（`scanner.venue_id`）、模式、攝影機、畫面等，說明見檔案內註解。
   入場制場地的 id 可以用 `GET http://localhost:8000/api/v1/venues/occupancy` 查詢（免登入）。
-- `.env`（不提交）：登入帳密 `SCANNER_USERNAME`、`SCANNER_PASSWORD`。entry／exit／checkin 用工作人員帳號，course 用教練帳號。
-  同一台機器要切換身分時，可以另外放一個 `.env.coach`（`.env.*` 都已加入 `.gitignore`），執行時用 `--env .env.coach` 指定。
+- `.env`（不提交）：
+  - 登入帳密 `SCANNER_USERNAME`、`SCANNER_PASSWORD`。entry／exit／checkin 用一組工作人員帳號；
+    course 用教練帳號，多位教練依序加 `SCANNER_USERNAME_2`／`SCANNER_PASSWORD_2` … 最多 9 位。
+  - 管理密鑰 `SCANNER_AGENT_TOKEN`：給總頁面用，留空表示不開放管理功能。
+  - 用總頁面改設定時，這個檔案會被重寫（只有擁有者可讀）。
+  - 同一台機器要切換身分時，可以另外放一個 `.env.coach`（`.env.*` 都已加入 `.gitignore`），執行時用 `--env .env.coach` 指定。
+- `config.toml` 的 `[agent]`：顯示在總頁面的名稱、掃碼紀錄位置與保留天數；`[feedback]`：蜂鳴器／LED 等提示（見下方）。
 
 ## 執行
 
@@ -188,7 +208,29 @@ Kneo Pi 上（沒接螢幕）：
 .venv/bin/python -m scanner --no-window --stream --camera auto
 ```
 
-瀏覽器頁面沒有帳密也沒有 TLS，只能在信任的區網內使用。
+瀏覽器畫面（`/`、`/stream`）不需要登入，只能在信任的網路（例如 Tailscale）內使用；
+同一個 port 上的管理 API（`/api/...`）需要管理密鑰，見[總頁面](#總頁面管理所有掃碼機)。
+
+### 掃碼紀錄
+
+每次掃碼的時間、會員編號、成功或失敗、原因都存在板子上的 SQLite 檔（`[agent] scan_log_path`，預設 `data/scans.sqlite3`），
+保留 `scan_log_keep_days` 天（預設 90 天）。包含失敗的掃碼（例如沒有票、不在名單內），可以在總頁面查詢。
+主系統本來就有入場、點交、點名紀錄；這裡補上「哪台機器、什麼時間、掃到誰、結果如何」，方便現場排查。
+
+### 蜂鳴器／LED
+
+`config.toml` 的 `[feedback]` 可以設定成功、警告（例如出場次數不足）、失敗時各執行一行指令，留空表示不做事：
+
+```toml
+[feedback]
+on_ok = "python3 tools/beep.py short"
+on_fail = "python3 tools/beep.py long"
+```
+
+指令在背景執行，不會拖慢掃碼，會收到環境變數 `SCAN_STATE`（ok／warn／fail）、`SCAN_MEMBER_NO`、`SCAN_CODE`。
+控制硬體的小程式（例如 `tools/beep.py`）等接好蜂鳴器、確定 GPIO 腳位後再寫；樹莓派和 Kneo Pi 控制 GPIO 的方式不同，
+要直接在程式裡控制時，在 [scanner/feedback.py](scanner/feedback.py) 新增一個有 `notify(state, result)` 的類別即可替換。
+這些設定只能在板子上改，總頁面不能改（避免能從網頁讓板子執行任意指令）。
 
 ### 行為說明
 
@@ -206,13 +248,55 @@ Kneo Pi 上（沒接螢幕）：
 次數不足時（`shortfall_hours` > 0）用橘色顯示「還差 N 小時，請洽櫃台」。失敗時依後端回傳的錯誤 `code` 顯示中文（不比對 `message` 文字），
 對照表在 [scanner/messages.py](scanner/messages.py)，未列出的 code 會顯示「無法處理，請洽櫃台」和錯誤代碼。
 
+## 總頁面（管理所有掃碼機）
+
+`manager/` 是一個獨立的小網站，集中管理所有掃碼機（Kneo Pi、之後的樹莓派）：
+
+- **登入**：用主系統的工作人員帳號，只允許**營運主管**（`ops_manager`）與**系統管理員**（`sys_admin`）。
+  帳密交給主系統驗證，總頁面不另存帳號。
+- **掃碼機列表**：每台的名稱、在線與否、目前模式與場地、主系統連線、攝影機、最近一次掃碼，每 5 秒更新。
+- **單台頁面**：即時畫面、最近掃碼、設定表單。設定時先選模式，場地下拉選單只列出符合這個模式的場地；
+  course 模式可以新增多位教練。按「儲存並套用」後，板子會先用這些帳號實際登入主系統、確認權限與場地類型，
+  通過才寫入 `config.toml`／`.env` 並自動重新啟動掃碼機（約幾秒）；沒通過會顯示原因（例如「帳號 xxx：帳號或密碼錯誤」），設定不變。
+  密碼欄留空表示沿用原本的密碼（只限帳號沒有改名時）。
+- **掃碼紀錄**：合併所有板子的紀錄，可以依掃碼機、會員編號篩選。
+
+### 架設
+
+只需要裝在跑總頁面的電腦上（目前是筆電），板子不用裝 Flask：
+
+```powershell
+pip install -r requirements-manager.txt
+copy manager.example.toml manager.toml
+```
+
+每台板子：
+
+1. 產生一組管理密鑰：`python -c "import secrets; print(secrets.token_urlsafe(32))"`
+2. 填進板子 `.env` 的 `SCANNER_AGENT_TOKEN`，重新啟動掃碼機服務。
+3. 在 `manager.toml` 加一個 `[[boards]]`，`url` 填板子的 Tailscale IP 加 8080 port，`token` 填同一組密鑰。
+
+啟動總頁面，然後用瀏覽器開 http://localhost:8090/ ：
+
+```powershell
+python -m manager
+```
+
+### 安全性
+
+- 板子的管理 API 需要管理密鑰才能使用；帳密只能寫入、不能讀出，總頁面只看得到帳號名稱。
+- 總頁面預設只聽 `127.0.0.1`（只有這台電腦能開）。要給其他工作人員用，可以用 Tailscale 分享
+  （`tailscale serve --bg --tcp 8090 tcp://127.0.0.1:8090`，對方也要在同一個 Tailscale 網路），不建議直接改成 `0.0.0.0`。
+- 即時畫面是瀏覽器直接向板子讀取，看的人的電腦也要在同一個 Tailscale 網路。
+- 總頁面重新啟動後（`secret_key` 留空時）大家要重新登入。
+
 ## 測試
 
 ```powershell
 python -m pytest
 ```
 
-測試用假的 HTTP session，不需要主系統在執行。
+測試用假的 HTTP session，不需要主系統或板子在執行。總頁面的測試需要 Flask，在沒裝 Flask 的板子上會自動略過。
 
 用手機顯示 QR code 對著 webcam 測試：
 
@@ -234,8 +318,18 @@ scanner/
   decoder.py    QR code 解碼、重複掃碼過濾、會員編號格式檢查
   display.py    用 Pillow 在畫面上畫中文
   camera.py     攝影機來源（含 Kneo Pi 的 auto 偵測）
-  stream.py     瀏覽器畫面（MJPEG）
+  stream.py     瀏覽器畫面（MJPEG）與管理 API 的 HTTP 伺服器
+  agent.py      管理 API（狀態、設定、掃碼紀錄、重新啟動），給總頁面用
+  settings_store.py  把總頁面送來的設定寫回 config.toml／.env
+  scanlog.py    掃碼紀錄（SQLite）
+  feedback.py   掃碼結果提示（蜂鳴器／LED）
   config.py     讀 config.toml 與 .env
+manager/          總頁面（Flask）
+  app.py        登入、頁面與 JSON API
+  boards.py     呼叫各板子的管理 API
+  config.py     讀 manager.toml
+  templates/    網頁
+deploy/           systemd 服務
 tools/make_qr.py  產生測試用 QR code
 tests/            pytest
 ```

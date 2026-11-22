@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}登入 · 掃碼機管理{% endblock %}
+{% block main %}
+<div class="panel" style="max-width: 380px; margin: 60px auto;">
+  <h1>掃碼機管理</h1>
+  <p class="muted small">請用主系統的營運主管或系統管理員帳號登入。</p>
+  <form method="post">
+    <label for="username">帳號</label>
+    <input id="username" name="username" value="{{ username }}" autocomplete="username" required autofocus>
+    <label for="password">密碼</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required>
+    {% if error %}<div class="msg fail show">{{ error }}</div>{% endif %}
+    <div style="margin-top: 16px;"><button class="primary" type="submit" style="width: 100%;">登入</button></div>
+  </form>
+</div>
+{% endblock %}

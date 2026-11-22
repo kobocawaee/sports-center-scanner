@@ -35,5 +35,20 @@ window = true
 result_sec = 4
 # 中文字型檔路徑；留空會自動尋找（Windows 微軟正黑體、Linux Noto CJK）
 font = ""
-# --stream 瀏覽器頁面使用的 port
+# --stream 瀏覽器頁面使用的 port（總頁面的管理 API 也在這個 port）
 stream_port = 8080
+
+[agent]
+# 顯示在總頁面的名稱，例如「健身房入口」；留空用主機名稱。可以從總頁面修改
+name = ""
+# 掃碼紀錄（SQLite 檔）與保留天數
+scan_log_path = "data/scans.sqlite3"
+scan_log_keep_days = 90
+
+[feedback]
+# 掃碼結果的提示（蜂鳴器／LED 等）：成功、警告（例如出場次數不足）、失敗時各執行一行指令，留空表示不做事。
+# 指令會收到環境變數 SCAN_STATE、SCAN_MEMBER_NO、SCAN_CODE。例如：
+#   on_ok = "python3 tools/beep.py short"
+on_ok = ""
+on_warn = ""
+on_fail = ""

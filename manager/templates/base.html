@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{% block title %}掃碼機管理{% endblock %}</title>
+<style>
+:root {
+  --bg: #f5f6f8; --panel: #ffffff; --text: #1d2330; --muted: #667085; --line: #e3e6eb;
+  --accent: #2563eb; --accent-text: #ffffff;
+  --ok: #15803d; --ok-bg: #e7f6ec; --warn: #b45309; --warn-bg: #fdf1e2; --fail: #b91c1c; --fail-bg: #fdeaea;
+  --off: #98a2b3;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #12151b; --panel: #1b2029; --text: #e6e9ef; --muted: #98a2b3; --line: #2b323e;
+    --accent: #60a5fa; --accent-text: #0b1220;
+    --ok: #4ade80; --ok-bg: #14301f; --warn: #fbbf24; --warn-bg: #3a2a10; --fail: #f87171; --fail-bg: #3b1717;
+    --off: #667085;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font-family: system-ui, -apple-system, "Segoe UI", "Microsoft JhengHei", "Noto Sans TC", sans-serif; font-size: 15px; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+header { background: var(--panel); border-bottom: 1px solid var(--line); }
+.bar { max-width: 1100px; margin: 0 auto; padding: 10px 16px; display: flex; gap: 18px; align-items: center; flex-wrap: wrap; }
+.brand { font-weight: 700; font-size: 17px; color: var(--text); }
+nav { display: flex; gap: 14px; flex: 1; }
+nav a { color: var(--muted); }
+nav a.on { color: var(--text); font-weight: 600; }
+.who { color: var(--muted); font-size: 13px; display: flex; gap: 10px; align-items: center; }
+main { max-width: 1100px; margin: 0 auto; padding: 20px 16px 40px; }
+h1 { font-size: 20px; margin: 0 0 16px; }
+h2 { font-size: 16px; margin: 0 0 12px; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+.grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+.muted { color: var(--muted); }
+.small { font-size: 13px; }
+.dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--off); margin-right: 6px; vertical-align: 1px; }
+.dot.on { background: var(--ok); } .dot.bad { background: var(--fail); }
+.badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+.badge.ok { color: var(--ok); background: var(--ok-bg); }
+.badge.warn { color: var(--warn); background: var(--warn-bg); }
+.badge.fail { color: var(--fail); background: var(--fail-bg); }
+button, .btn { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--text);
+  padding: 7px 14px; border-radius: 7px; cursor: pointer; }
+button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+button:disabled { opacity: .55; cursor: default; }
+input, select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line);
+  border-radius: 7px; padding: 7px 9px; width: 100%; }
+label { display: block; font-size: 13px; color: var(--muted); margin: 12px 0 5px; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: 13px; color: var(--muted); font-weight: 600; }
+.table-wrap { overflow-x: auto; }
+.msg { margin-top: 12px; padding: 9px 12px; border-radius: 7px; display: none; }
+.msg.show { display: block; }
+.msg.ok { color: var(--ok); background: var(--ok-bg); }
+.msg.fail { color: var(--fail); background: var(--fail-bg); }
+.inline { display: flex; gap: 8px; align-items: center; }
+</style>
+{% block head %}{% endblock %}
+</head>
+<body>
+{% if user %}
+<header><div class="bar">
+  <a class="brand" href="{{ url_for('index') }}">掃碼機管理</a>
+  <nav>
+    <a href="{{ url_for('index') }}" class="{{ 'on' if request.endpoint in ('index', 'board_page') }}">掃碼機</a>
+    <a href="{{ url_for('scans_page') }}" class="{{ 'on' if request.endpoint == 'scans_page' }}">掃碼紀錄</a>
+  </nav>
+  <div class="who">
+    <span>{{ user.username }}（{{ role_label }}）</span>
+    <form method="post" action="{{ url_for('logout') }}"><button type="submit">登出</button></form>
+  </div>
+</div></header>
+{% endif %}
+<main>{% block main %}{% endblock %}</main>
+<script>
+// 共用：呼叫總頁面的 JSON API；登入過期就回登入頁
+async function api(path, options = {}) {
+  const opts = { ...options, headers: { 'X-Requested-With': 'fetch', ...(options.headers || {}) } };
+  if (opts.body && typeof opts.body !== 'string') {
+    opts.body = JSON.stringify(opts.body);
+    opts.headers['Content-Type'] = 'application/json';
+  }
+  const resp = await fetch(path, opts);
+  if (resp.status === 401) { location.href = '/login?next=' + encodeURIComponent(location.pathname); throw new Error('登入已過期'); }
+  let data = {};
+  try { data = await resp.json(); } catch (e) {}
+  if (!resp.ok) throw new Error(data.error || ('發生錯誤（HTTP ' + resp.status + '）'));
+  return data;
+}
+function esc(s) { const d = document.createElement('div'); d.textContent = s == null ? '' : String(s); return d.innerHTML; }
+function fmtTime(iso) { return iso ? iso.replace('T', ' ').slice(0, 19).replace(/\+.*$/, '') : ''; }
+function cameraText(ok) {
+  if (ok === null || ok === undefined) return '<span class="dot"></span>啟動中';
+  return '<span class="dot ' + (ok ? 'on' : 'bad') + '"></span>' + (ok ? '正常' : '沒有畫面');
+}
+function resultBadge(r) {
+  const cls = r.ok ? (r.warn ? 'warn' : 'ok') : 'fail';
+  const text = r.ok ? (r.warn ? '提醒' : '成功') : '失敗';
+  return '<span class="badge ' + cls + '">' + text + '</span>';
+}
+</script>
+{% block script %}{% endblock %}
+</body>
+</html>

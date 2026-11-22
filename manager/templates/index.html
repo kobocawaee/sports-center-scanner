@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block main %}
+<div class="inline" style="justify-content: space-between; margin-bottom: 16px;">
+  <h1 style="margin: 0;">掃碼機</h1>
+  <span class="muted small" id="updated"></span>
+</div>
+<div class="grid" id="boards"><div class="muted">載入中…</div></div>
+{% endblock %}
+{% block script %}
+<script>
+function card(b) {
+  const s = b.status;
+  if (!b.online) {
+    return '<div class="panel"><h2><span class="dot bad"></span>' + esc(b.name) + '</h2>'
+      + '<div class="muted small">' + esc(b.url) + '</div>'
+      + '<p style="color: var(--fail)">' + esc(b.error) + '</p>'
+      + '<a href="/boards/' + b.index + '">詳細</a></div>';
+  }
+  const venue = s.venue_name || ('場地 #' + s.venue_id);
+  const last = s.last_scan
+    ? resultBadge(s.last_scan) + ' ' + esc(s.last_scan.member_no) + ' ' + esc(s.last_scan.title)
+      + '<div class="muted small">' + fmtTime(s.last_scan.at) + '</div>'
+    : '<span class="muted">還沒有掃碼紀錄</span>';
+  return '<div class="panel">'
+    + '<h2><span class="dot on"></span>' + esc(b.name) + '</h2>'
+    + '<div style="font-size: 17px; font-weight: 600; margin-bottom: 8px;">' + esc(s.mode_label) + ' · ' + esc(venue) + '</div>'
+    + '<div class="small">主系統 <span class="dot ' + (s.main_system.ok ? 'on' : 'bad') + '"></span>'
+    + (s.main_system.ok ? '連線正常' : '連不到') + '　攝影機 ' + cameraText(s.camera_ok) + '</div>'
+    + '<div class="small muted" style="margin-top: 4px;">帳號：' + esc(s.accounts.join('、')) + '</div>'
+    + '<div style="margin-top: 10px;">最近一次：' + last + '</div>'
+    + '<div style="margin-top: 12px;"><a href="/boards/' + b.index + '">畫面與設定 →</a></div>'
+    + '</div>';
+}
+async function load() {
+  try {
+    const boards = await api('/api/boards');
+    const el = document.getElementById('boards');
+    el.innerHTML = boards.length ? boards.map(card).join('')
+      : '<div class="panel muted">manager.toml 還沒有設定任何板子。</div>';
+    document.getElementById('updated').textContent = '更新於 ' + new Date().toLocaleTimeString('zh-TW');
+  } catch (e) {
+    document.getElementById('updated').textContent = e.message;
+  }
+}
+load();
+setInterval(load, 5000);
+</script>
+{% endblock %}

@@ -62,7 +62,7 @@ def _scanner(calls, clock):
         calls.append((mode, venue_id, member_no))
         return ScanResult(True, "王小明 歡迎入場", "在場 1 / 60 人", member_no)
 
-    return Scanner(cfg, api=None, clock=clock, process_fn=fake_process)
+    return Scanner(cfg, apis=None, clock=clock, process_fn=fake_process)
 
 
 def _wait_for(pred, timeout=2.0):

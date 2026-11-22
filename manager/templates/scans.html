@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block title %}掃碼紀錄 · 掃碼機管理{% endblock %}
+{% block main %}
+<h1>掃碼紀錄</h1>
+<div class="panel">
+  <form id="filter" class="inline" style="flex-wrap: wrap; gap: 10px; align-items: end;">
+    <div style="min-width: 200px;">
+      <label for="board" style="margin-top: 0;">掃碼機</label>
+      <select id="board">
+        <option value="">全部</option>
+        {% for name in board_names %}<option value="{{ loop.index0 }}">{{ name }}</option>{% endfor %}
+      </select>
+    </div>
+    <div style="min-width: 160px;">
+      <label for="member" style="margin-top: 0;">會員編號</label>
+      <input id="member" placeholder="例如 M000001">
+    </div>
+    <div style="min-width: 110px;">
+      <label for="limit" style="margin-top: 0;">筆數</label>
+      <select id="limit"><option>50</option><option selected>100</option><option>300</option><option>500</option></select>
+    </div>
+    <button class="primary" type="submit">查詢</button>
+  </form>
+  <div class="msg fail" id="errors"></div>
+  <div class="table-wrap" style="margin-top: 14px;"><table>
+    <thead><tr><th>時間</th><th>掃碼機</th><th>模式 · 場地</th><th>會員</th><th>結果</th></tr></thead>
+    <tbody id="rows"><tr><td colspan="5" class="muted">載入中…</td></tr></tbody>
+  </table></div>
+  <p class="hint muted small">每台掃碼機各自保存最近 90 天的紀錄；這裡把各台的紀錄合併後依時間排列。</p>
+</div>
+{% endblock %}
+{% block script %}
+<script>
+const LABELS = { entry: '入場', exit: '出場', checkin: '預約點交', course: '課程點名' };
+const params = new URLSearchParams(location.search);
+if (params.get('board')) document.getElementById('board').value = params.get('board');
+if (params.get('member_no')) document.getElementById('member').value = params.get('member_no');
+
+async function load() {
+  const q = new URLSearchParams({ limit: document.getElementById('limit').value });
+  const board = document.getElementById('board').value;
+  const member = document.getElementById('member').value.trim();
+  if (board !== '') q.set('board', board);
+  if (member) q.set('member_no', member);
+  const rows = document.getElementById('rows');
+  rows.innerHTML = '<tr><td colspan="5" class="muted">載入中…</td></tr>';
+  const errors = document.getElementById('errors');
+  try {
+    const data = await api('/api/scans?' + q);
+    errors.className = 'msg fail' + (data.errors.length ? ' show' : '');
+    errors.textContent = data.errors.length ? '部分掃碼機讀不到：' + data.errors.join('；') : '';
+    rows.innerHTML = data.items.length ? data.items.map((r) => '<tr>'
+      + '<td class="small">' + fmtTime(r.at) + '</td>'
+      + '<td><a href="/boards/' + r.board_index + '">' + esc(r.board_name) + '</a></td>'
+      + '<td>' + esc(LABELS[r.mode] || r.mode) + ' · ' + esc(r.venue_name) + '</td>'
+      + '<td><a href="?member_no=' + encodeURIComponent(r.member_no) + '">' + esc(r.member_no) + '</a></td>'
+      + '<td>' + resultBadge(r) + ' ' + esc(r.title)
+      + (r.detail ? '<div class="muted small">' + esc(r.detail).replace(/\n/g, '<br>') + '</div>' : '') + '</td>'
+      + '</tr>').join('') : '<tr><td colspan="5" class="muted">沒有符合的紀錄</td></tr>';
+  } catch (e) {
+    rows.innerHTML = '<tr><td colspan="5" style="color: var(--fail)">' + esc(e.message) + '</td></tr>';
+  }
+}
+document.getElementById('filter').addEventListener('submit', (ev) => { ev.preventDefault(); load(); });
+load();
+</script>
+{% endblock %}

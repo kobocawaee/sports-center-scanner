@@ -4,7 +4,9 @@
   http://<機器 IP>:<port>/stream       MJPEG 串流
   http://<機器 IP>:<port>/status.json  目前顯示的結果
 
-沒有帳密也沒有 TLS，只能在信任的區網內使用，不要讓外網連得到這個 port。
+  http://<機器 IP>:<port>/api/...      管理 API（給總頁面用，需要管理密鑰，見 agent.py）
+
+畫面與 status.json 不需要登入，只能在信任的網路（例如 Tailscale）內使用，不要讓外網連得到這個 port。
 只有在有瀏覽器觀看時才會做 JPEG 編碼。
 """
 
@@ -14,10 +16,14 @@ import json
 import logging
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
+from urllib.parse import parse_qs
 
 import cv2
 import numpy as np
+
+if TYPE_CHECKING:
+    from .agent import Agent
 
 log = logging.getLogger(__name__)
 
@@ -41,8 +47,10 @@ poll();
 
 
 class StreamServer:
-    def __init__(self, port: int, get_status: Callable[[], dict[str, Any]], host: str = "0.0.0.0"):
+    def __init__(self, port: int, get_status: Callable[[], dict[str, Any]], host: str = "0.0.0.0",
+                 agent: "Agent | None" = None):
         self._get_status = get_status
+        self.agent = agent
         self._cond = threading.Condition()
         self._jpeg: bytes | None = None
         self._seq = 0
@@ -93,17 +101,68 @@ class StreamServer:
                 self.end_headers()
                 self.wfile.write(body)
 
+            def _json(self, code: int, obj: Any) -> None:
+                self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"),
+                           "application/json; charset=utf-8")
+
             def do_GET(self):
-                path = self.path.split("?", 1)[0]
+                path, _, query = self.path.partition("?")
                 if path in ("/", "/index.html"):
                     self._send(200, PAGE, "text/html; charset=utf-8")
                 elif path == "/status.json":
-                    body = json.dumps(server._get_status(), ensure_ascii=False).encode("utf-8")
-                    self._send(200, body, "application/json; charset=utf-8")
+                    self._json(200, server._get_status())
                 elif path == "/stream":
                     self._stream()
+                elif path.startswith("/api/"):
+                    self._api("GET", path, query)
                 else:
                     self.send_error(404)
+
+            def do_PUT(self):
+                path, _, query = self.path.partition("?")
+                self._api("PUT", path, query)
+
+            def do_POST(self):
+                path, _, query = self.path.partition("?")
+                self._api("POST", path, query)
+
+            def _api(self, method: str, path: str, query: str) -> None:
+                agent = server.agent
+                if agent is None:
+                    self._json(404, {"error": "管理功能未啟用"})
+                    return
+                denied = agent.check_auth(self.headers.get("Authorization"))
+                if denied:
+                    self._json(*denied)
+                    return
+                try:
+                    if method == "GET" and path == "/api/status":
+                        self._json(200, agent.status())
+                    elif method == "GET" and path == "/api/config":
+                        self._json(200, agent.get_config())
+                    elif method == "PUT" and path == "/api/config":
+                        self._json(*agent.put_config(self._read_json()))
+                    elif method == "GET" and path == "/api/scans":
+                        params = {k: v[-1] for k, v in parse_qs(query).items()}
+                        self._json(200, agent.scans(params))
+                    elif method == "POST" and path == "/api/restart":
+                        self._json(*agent.request_restart())
+                    else:
+                        self._json(404, {"error": "沒有這個功能"})
+                except ValueError as e:
+                    self._json(400, {"error": str(e)})
+                except Exception:
+                    log.exception("管理 API 發生錯誤：%s %s", method, path)
+                    self._json(500, {"error": "掃碼機發生錯誤"})
+
+            def _read_json(self) -> Any:
+                length = int(self.headers.get("Content-Length") or 0)
+                if length > 64 * 1024:
+                    raise ValueError("內容太大")
+                try:
+                    return json.loads(self.rfile.read(length) or b"null")
+                except json.JSONDecodeError as e:
+                    raise ValueError("JSON 格式錯誤") from e
 
             def _stream(self):
                 self.send_response(200)

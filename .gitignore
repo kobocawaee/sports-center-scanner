@@ -16,3 +16,9 @@ config.toml
 # 測試用產生的 QR 圖
 qr_*.png
 .pytest_cache/
+
+# 總頁面設定（含各板子的管理密鑰），範本是 manager.example.toml
+manager.toml
+
+# 掃碼紀錄（SQLite）
+data/

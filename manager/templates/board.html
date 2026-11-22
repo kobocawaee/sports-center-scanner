@@ -1,0 +1,211 @@
+{% extends "base.html" %}
+{% block head %}
+<style>
+.layout { display: grid; gap: 16px; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); align-items: start; }
+@media (max-width: 860px) { .layout { grid-template-columns: 1fr; } }
+.live { width: 100%; border-radius: 8px; background: #000; display: block; aspect-ratio: 4 / 3; object-fit: contain; }
+.acc-row { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; margin-bottom: 8px; }
+.acc-row button { padding: 7px 10px; }
+.hint { font-size: 12px; color: var(--muted); margin-top: 6px; }
+</style>
+{% endblock %}
+{% block main %}
+<p class="small"><a href="{{ url_for('index') }}">← 掃碼機列表</a></p>
+<h1 id="title">載入中…</h1>
+<div class="layout">
+  <div>
+    <div class="panel">
+      <h2>即時畫面</h2>
+      <img class="live" id="live" alt="即時畫面" src="{{ board_url }}/stream">
+      <div class="hint" id="live-hint">畫面直接從板子讀取（{{ board_url }}），你的電腦也要在同一個 Tailscale 網路才看得到。</div>
+      <div class="small" id="status" style="margin-top: 10px;"></div>
+    </div>
+    <div class="panel" style="margin-top: 16px;">
+      <div class="inline" style="justify-content: space-between;">
+        <h2 style="margin: 0;">最近掃碼</h2>
+        <a class="small" href="{{ url_for('scans_page') }}?board={{ index }}">全部紀錄 →</a>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>時間</th><th>會員</th><th>結果</th></tr></thead>
+        <tbody id="scans"><tr><td colspan="3" class="muted">載入中…</td></tr></tbody>
+      </table></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>設定</h2>
+    <form id="form" autocomplete="off">
+      <label for="name">名稱（顯示在列表上）</label>
+      <input id="name" maxlength="50" placeholder="例如：健身房入口">
+
+      <label for="mode">模式</label>
+      <select id="mode">
+        {% for m in modes %}<option value="{{ m.value }}" data-usage="{{ m.usage_mode }}" data-multi="{{ 1 if m.multi_account else 0 }}">{{ m.label }}</option>{% endfor %}
+      </select>
+
+      <label for="venue">場地</label>
+      <select id="venue"><option value="">載入中…</option></select>
+      <div class="hint" id="venue-hint"></div>
+
+      <label id="acc-label">帳號</label>
+      <div id="accounts"></div>
+      <button type="button" id="add-acc" style="display: none;">＋ 新增教練</button>
+      <div class="hint" id="acc-hint"></div>
+
+      <div class="inline" style="margin-top: 18px;">
+        <button class="primary" type="submit" id="save">儲存並套用</button>
+        <button type="button" id="restart">重新啟動掃碼機</button>
+      </div>
+      <div class="msg" id="msg"></div>
+    </form>
+  </div>
+</div>
+{% endblock %}
+{% block script %}
+<script>
+const INDEX = {{ index }};
+const $ = (id) => document.getElementById(id);
+let currentVenueId = null;
+let originalUsernames = [];
+
+function showMsg(text, ok) {
+  const m = $('msg');
+  m.textContent = text;
+  m.className = 'msg show ' + (ok ? 'ok' : 'fail');
+}
+
+function isMulti() { return $('mode').selectedOptions[0].dataset.multi === '1'; }
+
+function accountRow(username = '') {
+  const row = document.createElement('div');
+  row.className = 'acc-row';
+  row.innerHTML = '<input class="acc-user" placeholder="帳號"><input class="acc-pass" type="password" placeholder="密碼">'
+    + '<button type="button" title="移除">✕</button>';
+  row.querySelector('.acc-user').value = username;
+  row.querySelector('.acc-pass').placeholder = originalUsernames.includes(username) && username ? '留空沿用原密碼' : '密碼';
+  row.querySelector('.acc-user').addEventListener('input', (e) => {
+    row.querySelector('.acc-pass').placeholder = originalUsernames.includes(e.target.value.trim()) ? '留空沿用原密碼' : '密碼';
+  });
+  row.querySelector('button').addEventListener('click', () => { row.remove(); refreshAccountUi(); });
+  return row;
+}
+
+function refreshAccountUi() {
+  const multi = isMulti();
+  const rows = [...$('accounts').children];
+  if (!multi && rows.length > 1) rows.slice(1).forEach((r) => r.remove());
+  if ($('accounts').children.length === 0) $('accounts').appendChild(accountRow());
+  $('add-acc').style.display = multi ? '' : 'none';
+  [...$('accounts').children].forEach((r) => {
+    r.querySelector('button').style.visibility = multi && $('accounts').children.length > 1 ? 'visible' : 'hidden';
+  });
+  $('acc-label').textContent = multi ? '教練帳號（可以多位）' : '工作人員帳號';
+  $('acc-hint').textContent = multi
+    ? '這間教室有哪幾位教練上課就都加進來；會員掃碼時會自動找出現在是哪位教練的課。'
+    : '用來呼叫主系統的工作人員帳號（例如櫃台人員）。';
+}
+
+async function loadVenues() {
+  const usage = $('mode').selectedOptions[0].dataset.usage;
+  $('venue').innerHTML = '<option value="">載入中…</option>';
+  $('save').disabled = true;   // 場地清單還沒載入完不能儲存
+  try {
+    const venues = await api('/api/venues?usage_mode=' + usage);
+    $('venue').innerHTML = venues.length
+      ? venues.map((v) => '<option value="' + v.id + '">' + esc(v.name) + '（#' + v.id + '）</option>').join('')
+      : '<option value="">沒有符合這個模式的場地</option>';
+    if (venues.some((v) => v.id === currentVenueId)) $('venue').value = String(currentVenueId);
+    const labels = { entry: '入場制場地（健身房、泳池等）', reservation: '預約制場地（羽球場、桌球室等）', course: '教室' };
+    $('venue-hint').textContent = '只列出' + labels[usage] + '。';
+  } catch (e) {
+    $('venue').innerHTML = '<option value="">' + esc(e.message) + '</option>';
+  } finally {
+    $('save').disabled = false;
+  }
+}
+
+function renderStatus(s) {
+  $('title').textContent = s.name;
+  $('status').innerHTML = '目前：<b>' + esc(s.mode_label) + ' · ' + esc(s.venue_name || ('場地 #' + s.venue_id)) + '</b>'
+    + '　主系統 <span class="dot ' + (s.main_system.ok ? 'on' : 'bad') + '"></span>' + (s.main_system.ok ? '正常' : '連不到')
+    + '　攝影機 ' + cameraText(s.camera_ok)
+    + '<div class="muted">啟動於 ' + fmtTime(s.started_at) + '</div>';
+}
+
+async function loadBoard() {
+  const data = await api('/api/boards/' + INDEX);
+  renderStatus(data.status);
+  const c = data.config;
+  $('name').value = c.name || '';
+  $('mode').value = c.mode;
+  currentVenueId = c.venue_id;
+  originalUsernames = c.accounts.map((a) => a.username);
+  $('accounts').innerHTML = '';
+  c.accounts.forEach((a) => $('accounts').appendChild(accountRow(a.username)));
+  refreshAccountUi();
+  await loadVenues();
+}
+
+async function loadScans() {
+  try {
+    const data = await api('/api/scans?board=' + INDEX + '&limit=15');
+    $('scans').innerHTML = data.items.length ? data.items.map((r) =>
+      '<tr><td class="small">' + fmtTime(r.at) + '</td><td>' + esc(r.member_no) + '</td><td>' + resultBadge(r)
+      + ' ' + esc(r.title) + (r.detail ? '<div class="muted small">' + esc(r.detail).replace(/\n/g, '<br>') + '</div>' : '')
+      + '</td></tr>').join('') : '<tr><td colspan="3" class="muted">還沒有掃碼紀錄</td></tr>';
+  } catch (e) {
+    $('scans').innerHTML = '<tr><td colspan="3" style="color: var(--fail)">' + esc(e.message) + '</td></tr>';
+  }
+}
+
+async function waitForRestart() {
+  // 掃碼機重新啟動約需幾秒：等它回來再重新載入
+  for (let i = 0; i < 15; i++) {
+    await new Promise((r) => setTimeout(r, 2000));
+    try { await loadBoard(); $('live').src = '{{ board_url }}/stream?t=' + Date.now(); return true; } catch (e) {}
+  }
+  return false;
+}
+
+$('mode').addEventListener('change', () => { refreshAccountUi(); loadVenues(); });
+$('add-acc').addEventListener('click', () => { $('accounts').appendChild(accountRow()); refreshAccountUi(); });
+$('live').addEventListener('error', () => { $('live-hint').textContent = '看不到即時畫面：你的電腦連不到 {{ board_url }}（需要在同一個 Tailscale 網路），或掃碼機沒有執行。'; });
+
+$('form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const venueId = parseInt($('venue').value, 10);
+  if (!venueId) { showMsg('請選擇場地', false); return; }
+  const accounts = [...$('accounts').children].map((r) => ({
+    username: r.querySelector('.acc-user').value.trim(), password: r.querySelector('.acc-pass').value,
+  })).filter((a) => a.username || a.password);
+  if (!accounts.length) { showMsg('請填寫帳號', false); return; }
+  $('save').disabled = true;
+  showMsg('儲存中：掃碼機正在用這些帳號登入主系統確認…', true);
+  try {
+    const res = await api('/api/boards/' + INDEX + '/config', {
+      method: 'PUT', body: { name: $('name').value.trim(), mode: $('mode').value, venue_id: venueId, accounts },
+    });
+    showMsg(res.message, true);
+    if (await waitForRestart()) showMsg(res.message.replace('重新啟動中', '已重新啟動'), true);
+    loadScans();
+  } catch (e) {
+    showMsg(e.message, false);
+  } finally {
+    $('save').disabled = false;
+  }
+});
+
+$('restart').addEventListener('click', async () => {
+  if (!confirm('要重新啟動這台掃碼機嗎？重新啟動期間（約幾秒）無法掃碼。')) return;
+  try {
+    const res = await api('/api/boards/' + INDEX + '/restart', { method: 'POST' });
+    showMsg(res.message, true);
+    if (await waitForRestart()) showMsg('已重新啟動', true);
+  } catch (e) { showMsg(e.message, false); }
+});
+
+loadBoard().catch((e) => { $('title').textContent = '無法讀取這台掃碼機'; showMsg(e.message, false); });
+loadScans();
+setInterval(loadScans, 10000);
+</script>
+{% endblock %}

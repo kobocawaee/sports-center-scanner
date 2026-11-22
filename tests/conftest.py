@@ -47,7 +47,8 @@ class FakeSession:
         return [f"{m} {p}" for m, p, _ in self.calls]
 
 
-LOGIN_OK = make_response(200, {"kind": "staff", "id": 2, "role": "front_desk", "permissions": []})
+LOGIN_OK = make_response(200, {"kind": "staff", "id": 2, "role": "front_desk",
+                                "permissions": ["entry_scan", "venue_checkin", "take_attendance"]})
 
 
 @pytest.fixture

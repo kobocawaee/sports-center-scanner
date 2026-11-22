@@ -1,0 +1,4 @@
+# 總頁面（python -m manager）用的套件，只需要裝在跑總頁面的電腦上，板子不用裝
+requests>=2.31
+flask>=3.0
+tomli>=2.0; python_version < "3.11"

@@ -1,4 +1,5 @@
 -r requirements.txt
+-r requirements-manager.txt
 pytest>=8
 # tools/make_qr.py 產生測試用 QR code
 qrcode>=7
