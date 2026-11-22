@@ -56,25 +56,49 @@ python -m venv .venv
 pip install -r requirements-dev.txt
 ```
 
-### Kneo Pi（Arch Linux ARM，已實測）
+### 板子（樹莓派、Kneo Pi）：一鍵安裝
 
-`kneo-pi-1` 是 Arch Linux ARM（aarch64，Python 3.14），系統已內建 OpenCV、numpy、Pillow 和中文字型（`noto-fonts-cjk`），
-所以用 `--system-site-packages` 建 venv 沿用系統的 OpenCV，只需要另外安裝 requests 和 python-dotenv：
+板子要先加入同一個 Tailscale 網路（樹莓派：`curl -fsSL https://tailscale.com/install.sh | sh && sudo tailscale up`）。
+
+**1. 把專案放到板子上**，二選一：
+
+- 從 GitHub：`git clone https://github.com/kobocawaee/sports-center-scanner.git`（私人 repo 要先在板子上設定 GitHub 登入）
+- 從筆電複製（板子不一定有 rsync，用 tar 經 SSH；PowerShell 或 Git Bash 都可以）：
+
+  ```bash
+  tar --exclude=.venv --exclude=.git --exclude=__pycache__ --exclude=.pytest_cache --exclude=config.toml --exclude=.env --exclude=manager.toml --exclude=data -cf - . | ssh pi@<板子 IP> "mkdir -p ~/sports-center-scanner && tar -xf - -C ~/sports-center-scanner"
+  ```
+
+**2. 在板子上執行安裝腳本：**
 
 ```bash
-cd /root/sports-center-scanner
-python3 -m venv --system-site-packages .venv
-.venv/bin/pip install requests python-dotenv
+cd ~/sports-center-scanner
+sudo bash deploy/install.sh
 ```
 
-板子上沒有 rsync，從筆電複製專案可用 tar 經 SSH（PowerShell 或 Git Bash 都可以）：
+[deploy/install.sh](deploy/install.sh) 會：
+
+1. 安裝缺少的系統套件（Python venv、OpenCV、Pillow、中文字型；樹莓派用 apt，Kneo Pi 的 Arch Linux 用 pacman）
+2. 建立 `.venv`（沿用系統的 OpenCV），安裝 requests、python-dotenv
+3. 第一次安裝時詢問主系統網址（預設筆電的 `http://100.70.23.111:8001`）、顯示名稱、模式、場地、帳密，
+   建立 `config.toml`（攝影機 `auto`、不開視窗）與 `.env`，並產生管理密鑰
+4. 安裝並啟動開機自動執行的 systemd 服務（自動填入這台的專案資料夾與執行身分）
+5. 印出要加進總頁面 `manager.toml` 的 `[[boards]]` 設定
+
+可以重複執行（例如更新程式後）：已存在的 `config.toml`／`.env` 不會被覆蓋。不想被詢問時可以全部用參數指定，
+`bash deploy/install.sh --help` 看說明，例如：
 
 ```bash
-tar --exclude=.venv --exclude=.git --exclude=__pycache__ --exclude=.pytest_cache -cf - . | ssh root@100.97.70.7 "mkdir -p /root/sports-center-scanner && tar -xf - -C /root/sports-center-scanner"
+sudo SCANNER_PASSWORD='密碼' bash deploy/install.sh -y --name 泳池入口 --mode entry --venue 5 --username scanner_pool
 ```
 
-板子上的 `config.toml` 要把 `camera.source` 改成 `"auto"`、`display.window` 改成 `false`。
-webcam 的裝置編號重開機後會變（實測出現過 `/dev/video8` 和 `/dev/video0`），`auto` 會略過板子自己的影像輸出節點（`vpl_voc`）找到 USB webcam。
+**3. 加進總頁面：** 把腳本最後印出的 `[[boards]]` 貼到總頁面電腦的 `manager.toml`，重新啟動總頁面。
+之後模式、場地、帳號都可以在總頁面上改。
+
+已實測：Kneo Pi（Arch Linux ARM，aarch64，Python 3.14，系統內建 OpenCV 4.13）。樹莓派（Raspberry Pi OS）還沒實測。
+
+webcam 的裝置編號重開機後會變（Kneo Pi 實測出現過 `/dev/video8` 和 `/dev/video0`），`camera.source = "auto"` 會略過板子自己的
+影像輸出節點（例如 Kneo Pi 的 `vpl_voc`）找到 USB webcam；萬一找錯，改成 `/dev/v4l/by-id/...` 這種固定名稱。
 
 **時鐘**：這塊板子沒有 RTC，開機後要靠 NTP（systemd-timesyncd）校時。
 course 模式用本機時鐘判斷「現在」的場次，時間不對會找不到場次，所以要先確認 `timedatectl` 顯示 `System clock synchronized: yes`。
@@ -118,15 +142,8 @@ ssh -t root@100.97.70.7 "cd /root/sports-center-scanner && .venv/bin/python -m s
 
 #### 開機自動啟動（systemd）
 
-[deploy/sports-center-scanner.service](deploy/sports-center-scanner.service) 讓板子開機就自動執行掃碼機（`--no-window --stream`），
-程式當掉或設定錯誤結束時 5 秒後自動重試。安裝一次即可：
-
-```bash
-cd /root/sports-center-scanner
-cp deploy/sports-center-scanner.service /etc/systemd/system/
-systemctl daemon-reload
-systemctl enable --now sports-center-scanner
-```
+安裝腳本會依 [deploy/sports-center-scanner.service](deploy/sports-center-scanner.service) 範本（`@APP_DIR@`、`@APP_USER@` 自動換成
+這台的專案資料夾與執行身分）安裝服務：開機就自動執行掃碼機（`--no-window --stream`），程式當掉或設定錯誤結束時 5 秒後自動重試。
 
 - 模式、場地、帳密建議從[總頁面](#總頁面管理所有掃碼機)修改，存檔後掃碼機會自動重新啟動套用。
   也可以直接改板子上的 `config.toml`／`.env`，改完執行 `systemctl restart sports-center-scanner`。
@@ -140,29 +157,19 @@ systemctl enable --now sports-center-scanner
 
 所以日常使用只需要：**筆電啟動主系統（`docker compose up -d`）→ 板子插電**。
 
-### 其他 Linux（Debian／Ubuntu 系）
-
-系統套件：
+### 不用安裝腳本時（手動安裝）
 
 ```bash
-sudo apt-get update
-sudo apt-get install -y python3-venv python3-pip fonts-noto-cjk v4l-utils
+sudo apt-get install -y python3-venv python3-opencv python3-pil fonts-noto-cjk   # Arch：pacman -S python-opencv python-pillow noto-fonts-cjk
+python3 -m venv --system-site-packages .venv
+.venv/bin/pip install requests python-dotenv
+cp config.example.toml config.toml   # 把 camera.source 改成 "auto"、display.window 改成 false
+cp .env.example .env                 # 填帳密與管理密鑰
 ```
 
 - `fonts-noto-cjk`：畫面上的中文字型，沒裝的話中文會變成方框。
-- `v4l-utils`：用 `v4l2-ctl --list-devices` 查看 webcam（除錯用，非必要）。
-
-建立 venv 並安裝 Python 套件。板子通常沒接螢幕，用不含 GUI 的 `opencv-python-headless`（不需要 libGL）：
-
-```bash
-python3 -m venv .venv
-. .venv/bin/activate
-grep -v -i '^opencv' requirements.txt > /tmp/req.txt
-pip install opencv-python-headless -r /tmp/req.txt
-```
-
-如果 pip 沒有 aarch64 的 OpenCV wheel，改裝系統的 `python3-opencv`，並用 `python3 -m venv --system-site-packages .venv` 建立 venv。
-如果板子有接螢幕、要開 OpenCV 視窗，改裝 `opencv-python`（另需 `libgl1`）。
+- 系統的 OpenCV 不能用時，改在 venv 裡 `pip install opencv-python-headless`（板子沒接螢幕，不需要含 GUI 的版本）。
+- 服務檔要自己把範本裡的 `@APP_DIR@`、`@APP_USER@` 換掉再複製到 `/etc/systemd/system/`。
 
 ## 設定
 
@@ -270,11 +277,11 @@ pip install -r requirements-manager.txt
 copy manager.example.toml manager.toml
 ```
 
-每台板子：
+每台板子用[安裝腳本](#板子樹莓派kneo-pi一鍵安裝)安裝後，把它最後印出的 `[[boards]]` 貼進 `manager.toml` 即可
+（腳本會自動產生管理密鑰，`token` 與板子 `.env` 的 `SCANNER_AGENT_TOKEN` 是同一組）。
 
-1. 產生一組管理密鑰：`python -c "import secrets; print(secrets.token_urlsafe(32))"`
-2. 填進板子 `.env` 的 `SCANNER_AGENT_TOKEN`，重新啟動掃碼機服務。
-3. 在 `manager.toml` 加一個 `[[boards]]`，`url` 填板子的 Tailscale IP 加 8080 port，`token` 填同一組密鑰。
+手動設定的話：產生一組密鑰（`python -c "import secrets; print(secrets.token_urlsafe(32))"`），
+填進板子 `.env` 的 `SCANNER_AGENT_TOKEN` 並重新啟動服務，再在 `manager.toml` 加 `[[boards]]`（`url` 填板子的 Tailscale IP 加 8080 port）。
 
 啟動總頁面，然後用瀏覽器開 http://localhost:8090/ ：
 
@@ -329,7 +336,9 @@ manager/          總頁面（Flask）
   boards.py     呼叫各板子的管理 API
   config.py     讀 manager.toml
   templates/    網頁
-deploy/           systemd 服務
+deploy/
+  install.sh    板子一鍵安裝（系統套件、venv、設定檔、systemd 服務）
+  sports-center-scanner.service  systemd 服務範本
 tools/make_qr.py  產生測試用 QR code
 tests/            pytest
 ```

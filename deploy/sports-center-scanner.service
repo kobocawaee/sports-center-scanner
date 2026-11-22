@@ -1,18 +1,16 @@
-# systemd 服務：Kneo Pi 開機自動啟動掃碼機，當掉自動重啟。
+# systemd 服務範本：開機自動啟動掃碼機，當掉自動重啟。
 #
-# 模式、場地、攝影機等設定都在 config.toml，帳密在 .env（一台機器一種模式、一組帳密）。
-# 改完 config.toml 或 .env 後執行 systemctl restart sports-center-scanner 套用。
+# 這是範本，@APP_DIR@ 和 @APP_USER@ 由 deploy/install.sh 自動換成實際的專案資料夾與執行身分，不用手動修改：
+#   sudo bash deploy/install.sh
 #
-# 安裝（專案放在 /root/sports-center-scanner；放在別處請修改下面兩個路徑）：
-#   cp deploy/sports-center-scanner.service /etc/systemd/system/
-#   systemctl daemon-reload
-#   systemctl enable --now sports-center-scanner
+# 模式、場地、攝影機等設定在 config.toml，帳密在 .env（建議從總頁面修改，存檔後會自動重新啟動）。
 #
 # 常用指令：
-#   systemctl status sports-center-scanner      # 看狀態
-#   journalctl -u sports-center-scanner -f      # 看即時 log（掃碼結果也在這裡）
-#   systemctl stop sports-center-scanner        # 暫停（手動執行掃碼機前要先停，否則 webcam 被占用）
-#   systemctl disable --now sports-center-scanner  # 取消開機自動啟動
+#   systemctl status sports-center-scanner          # 看狀態
+#   journalctl -u sports-center-scanner -f          # 看即時 log（掃碼結果也在這裡）
+#   sudo systemctl restart sports-center-scanner    # 手動改完 config.toml／.env 後套用
+#   sudo systemctl stop sports-center-scanner       # 暫停（手動執行掃碼機前要先停，否則 webcam 被占用）
+#   sudo systemctl disable --now sports-center-scanner  # 取消開機自動啟動
 
 [Unit]
 Description=會員 QR code 掃碼機（sports-center-scanner）
@@ -20,9 +18,10 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-WorkingDirectory=/root/sports-center-scanner
+User=@APP_USER@
+WorkingDirectory=@APP_DIR@
 # 板子沒接螢幕：不開 OpenCV 視窗，用瀏覽器看 http://<板子 IP>:8080/
-ExecStart=/root/sports-center-scanner/.venv/bin/python -m scanner --no-window --stream
+ExecStart=@APP_DIR@/.venv/bin/python -m scanner --no-window --stream
 # 不論是程式當掉或設定錯誤結束，5 秒後重試（主系統還沒啟動時掃碼機也會先跑起來，掃碼時再連）
 Restart=always
 RestartSec=5
