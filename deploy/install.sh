@@ -4,7 +4,7 @@
 #   sudo bash deploy/install.sh
 #
 # 會做的事（可以重複執行；已存在的 config.toml／.env 不會被覆蓋，只補上缺少的東西）：
-#   1. 安裝系統套件：Python venv、OpenCV、Pillow、中文字型（apt 或 pacman）
+#   1. 安裝系統套件：Python venv、OpenCV、Pillow、中文字型（apt 或 pacman）；樹莓派另外裝排線相機用的 Picamera2
 #   2. 建立 .venv（沿用系統的 OpenCV），安裝 requests、python-dotenv
 #   3. 第一次安裝時建立 config.toml 與 .env（會詢問主系統網址、名稱、模式、場地、帳密），並產生管理密鑰
 #   4. 安裝並啟動開機自動執行的 systemd 服務
@@ -91,16 +91,25 @@ fi
 
 pkgs=()
 need() {  # need 檢查指令 apt套件 pacman套件
+  # 不用 [[ ]] && ...：最後一個判斷不成立時函式會回傳 1，set -e 下整個腳本會無聲結束
   if ! eval "$1" >/dev/null 2>&1; then
-    [[ $PM == apt ]] && pkgs+=("$2")
-    [[ $PM == pacman ]] && pkgs+=("$3")
+    case "$PM" in
+      apt) pkgs+=("$2") ;;
+      pacman) pkgs+=("$3") ;;
+    esac
   fi
+  return 0
 }
 need "python3 -c 'import ensurepip, venv'"   python3-venv    python
 need "python3 -c 'import cv2'"                python3-opencv  python-opencv
 need "python3 -c 'import PIL, numpy'"         python3-pil     python-pillow
-need 'test -n "$(fc-list :lang=zh)"'          fonts-noto-cjk  noto-fonts-cjk   # 不用 grep -q：pipefail 下會誤判
+# 只認 Noto CJK：樹莓派預裝的 fonts-droid-fallback 也算「有中文」，但字比較細、不是粗體，畫面上不好讀
+need 'test -n "$(fc-list :lang=zh family | grep -i cjk)"' fonts-noto-cjk noto-fonts-cjk   # 不用 grep -q：pipefail 下會誤判
 need "command -v fc-list"                     fontconfig      fontconfig
+# 樹莓派的排線（CSI）相機要用 Picamera2 讀取（Raspberry Pi OS Lite 預設沒有裝）
+if [[ $PM == apt ]] && grep -qs "Raspberry Pi" /proc/device-tree/model; then
+  need "python3 -c 'import picamera2'"        python3-picamera2  ""
+fi
 
 if [[ ${#pkgs[@]} -gt 0 && -n $PM ]]; then
   info "安裝：${pkgs[*]}"

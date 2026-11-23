@@ -97,8 +97,13 @@ sudo SCANNER_PASSWORD='密碼' bash deploy/install.sh -y --name 泳池入口 --m
 
 已實測：Kneo Pi（Arch Linux ARM，aarch64，Python 3.14，系統內建 OpenCV 4.13）。樹莓派（Raspberry Pi OS）還沒實測。
 
-webcam 的裝置編號重開機後會變（Kneo Pi 實測出現過 `/dev/video8` 和 `/dev/video0`），`camera.source = "auto"` 會略過板子自己的
-影像輸出節點（例如 Kneo Pi 的 `vpl_voc`）找到 USB webcam；萬一找錯，改成 `/dev/v4l/by-id/...` 這種固定名稱。
+webcam 的裝置編號重開機後會變（Kneo Pi 實測出現過 `/dev/video8` 和 `/dev/video0`），`camera.source = "auto"` 只選 USB 裝置，
+會略過板子自己的影像節點（Kneo Pi 的 `vpl_voc`、樹莓派的 `bcm2835-codec`／`bcm2835-isp`／`unicam-image` 等）找到 USB webcam；
+萬一找錯，改成 `/dev/v4l/by-id/...` 這種固定名稱。
+
+**樹莓派排線（CSI）相機模組**：沒有 USB webcam 時 `auto` 會改用排線相機，透過 Picamera2（libcamera）讀取，
+也可以直接設 `camera.source = "picamera2"`。安裝腳本會在樹莓派上補裝 `python3-picamera2`。
+確認相機有被偵測到：`rpicam-hello --list-cameras`。
 
 **時鐘**：這塊板子沒有 RTC，開機後要靠 NTP（systemd-timesyncd）校時。
 course 模式用本機時鐘判斷「現在」的場次，時間不對會找不到場次，所以要先確認 `timedatectl` 顯示 `System clock synchronized: yes`。
@@ -204,7 +209,7 @@ python -m scanner
 | `--venue id` | 覆寫 `scanner.venue_id` |
 | `--stream` | 開瀏覽器畫面 `http://<機器 IP>:8080/`（port 見 `display.stream_port`） |
 | `--no-window` | 不開 OpenCV 視窗（板子沒接螢幕時使用） |
-| `--camera 值` | 覆寫 `camera.source`，例如 `1`、`auto`、`/dev/v4l/by-id/...`、影片檔 |
+| `--camera 值` | 覆寫 `camera.source`，例如 `1`、`auto`、`picamera2`、`/dev/v4l/by-id/...`、影片檔 |
 | `-v` | 顯示除錯訊息 |
 
 在 OpenCV 視窗按 `q` 或 `Esc` 結束；沒有視窗時按 `Ctrl+C`。
@@ -324,7 +329,7 @@ scanner/
   messages.py   錯誤 code → 中文
   decoder.py    QR code 解碼、重複掃碼過濾、會員編號格式檢查
   display.py    用 Pillow 在畫面上畫中文
-  camera.py     攝影機來源（含 Kneo Pi 的 auto 偵測）
+  camera.py     攝影機來源（auto 偵測 USB webcam、樹莓派排線相機）
   stream.py     瀏覽器畫面（MJPEG）與管理 API 的 HTTP 伺服器
   agent.py      管理 API（狀態、設定、掃碼紀錄、重新啟動），給總頁面用
   settings_store.py  把總頁面送來的設定寫回 config.toml／.env

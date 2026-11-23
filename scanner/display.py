@@ -8,6 +8,7 @@ from __future__ import annotations
 import glob
 import logging
 import os
+import subprocess
 from dataclasses import dataclass
 
 import cv2
@@ -42,6 +43,19 @@ DARK = (40, 40, 40)
 WHITE = (255, 255, 255)
 
 
+def fontconfig_chinese_font() -> str | None:
+    """問 fontconfig 有哪些支援中文的字型（例如樹莓派預裝的 fonts-droid-fallback），回傳 Pillow 能開的第一個。"""
+    try:
+        out = subprocess.run(["fc-list", ":lang=zh", "file"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    paths = sorted(line.strip().rstrip(":") for line in out.splitlines() if line.strip())
+    for path in paths:
+        if path.lower().endswith((".ttf", ".ttc", ".otf")) and os.path.isfile(path):
+            return path
+    return None
+
+
 def find_font(preferred: str = "") -> str | None:
     if preferred:
         if os.path.isfile(preferred):
@@ -54,6 +68,10 @@ def find_font(preferred: str = "") -> str | None:
         found = sorted(glob.glob(pattern, recursive=True))
         if found:
             return found[0]
+    found = fontconfig_chinese_font()
+    if found:
+        log.info("使用 fontconfig 找到的中文字型：%s", found)
+        return found
     log.warning("找不到中文字型，畫面上的中文會變成方框（Linux 請安裝 fonts-noto-cjk）")
     return None
 

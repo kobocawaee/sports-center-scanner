@@ -18,8 +18,8 @@ dedupe_sec = 5
 member_no_pattern = "^M\\d{6}$"
 
 [camera]
-# 0、1…：webcam 編號；"auto"：Linux 上自動找第一台 USB webcam（Kneo Pi 建議用這個）
-# 也可填 /dev/v4l/by-id/... 路徑、影片檔或 rtsp:// 網址
+# 0、1…：webcam 編號；"auto"：Linux 上自動找第一台 USB webcam，沒有的話改用樹莓派排線相機（板子建議用這個）
+# "picamera2"：樹莓派排線（CSI）相機模組；也可填 /dev/v4l/by-id/... 路徑、影片檔或 rtsp:// 網址
 source = 0
 width = 1280
 height = 720
