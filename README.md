@@ -294,6 +294,15 @@ copy manager.example.toml manager.toml
 python -m manager
 ```
 
+### 筆電一鍵啟動（Windows）
+
+點兩下 `啟動系統.bat`，會依序開啟 Docker Desktop（還沒開的話）、啟動主系統（`docker compose up -d`）、
+啟動總頁面，最後打開瀏覽器。關掉那個視窗只會停止總頁面，主系統的容器會繼續執行
+（要停止就在主系統資料夾執行 `docker compose stop`）。
+
+- 需要先照上面建好 `manager.toml`，並在本專案的 `.venv` 裝好 `requirements-manager.txt`。
+- 第一次執行會找旁邊的 `sports-center` 資料夾，找不到就詢問路徑，之後記在 `main_dir.txt`（不提交）。
+
 ### 安全性
 
 - 板子的管理 API 需要管理密鑰才能使用；帳密只能寫入、不能讀出，總頁面只看得到帳號名稱。

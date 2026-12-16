@@ -1,3 +1,6 @@
 # 板子上執行的檔案一律用 LF 換行（Windows 上編輯也不會變成 CRLF）
 *.sh text eol=lf
 *.service text eol=lf
+
+# Windows 批次檔要用 CRLF
+*.bat text eol=crlf
