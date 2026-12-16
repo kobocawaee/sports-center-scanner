@@ -72,6 +72,9 @@ def create_app(cfg: ManagerConfig, http: Any = requests, session_factory=request
     app = Flask(__name__)
     app.config.update(
         SECRET_KEY=cfg.secret_key or secrets.token_hex(32),
+        # 不能用 Flask 預設的 "session"：主系統的登入 cookie 也叫 session，而瀏覽器的 cookie 不分 port，
+        # 同在 localhost 時兩邊會互相覆蓋，切換視窗時（頁面重新抓資料）就會被對方「登出」
+        SESSION_COOKIE_NAME="scanner_manager_session",
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
         JSON_AS_ASCII=False,

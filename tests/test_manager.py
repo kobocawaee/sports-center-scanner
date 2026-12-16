@@ -168,3 +168,12 @@ def test_load_manager_config(tmp_path):
     p.write_text('[[boards]]\nurl = "http://b:8080"\n', encoding="utf-8")
     with pytest.raises(ValueError, match="token"):
         load_manager_config(p)
+
+
+def test_login_cookie_does_not_clash_with_main_system(client):
+    # 主系統的登入 cookie 叫 session；同在 localhost 時名字一樣會互相覆蓋、互相登出
+    r = login(client)
+    names = [h.split("=", 1)[0] for h in r.headers.getlist("Set-Cookie")]
+    assert names == ["scanner_manager_session"]
+    client.set_cookie("session", "main-system-token", domain="localhost")   # 主系統的 cookie 不影響總頁面
+    assert client.get("/api/boards").status_code == 200
